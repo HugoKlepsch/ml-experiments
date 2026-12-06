@@ -5,6 +5,9 @@ Four games, two families of model, a head-to-head arena, a browser viewer, and a
 notebook. The games, runner, arena and GA are pure stdlib; the DQN is torch, and
 numpy/matplotlib/pandas/jupyter carry the rest, all in a local venv.
 
+Alongside the games, `detect/` distils a large object detector into a small one
+on Pascal VOC — see [detect/README.md](detect/README.md).
+
 The recurring theme, and the reason the arena and the notebook exist at all:
 **most of the difficulty is not training a model, it is telling whether one
 model is better than another.** Game outcomes are noisy enough that a plausible
@@ -84,6 +87,7 @@ round_robin("snake", ["ga", "dqn", "random"], games=2000)
 | `notebooks/optimize.ipynb`  | n-step, flat vs. conv, capacity, vectorised collection, and where the clock goes |
 | `models/<game>/<name>.json` | curated models, committed; anything here appears in the UI and arena             |
 | `models/<game>/sweeps/`     | sweep output — discoverable the same way, but gitignored                         |
+| `detect/`                   | object detection by distillation on Pascal VOC — see `detect/README.md`          |
 
 ## Results
 

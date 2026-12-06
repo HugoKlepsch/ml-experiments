@@ -7,3 +7,7 @@ __pycache__/
 # Sweep output: regenerated on every notebook run, and large for wide networks.
 # Curated models in models/<game>/ are committed; these are not.
 models/*/sweeps/
+
+# Detection: datasets, teacher caches and training runs (detect/). Gigabytes, and regenerated.
+data/
+runs/
