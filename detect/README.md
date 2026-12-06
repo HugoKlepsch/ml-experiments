@@ -14,6 +14,10 @@ All 20 VOC classes are COCO classes, so the teacher's output maps straight onto
 VOC; its other 60 classes are dropped. The pool is VOC07+12 trainval (16,551
 images); the judge is VOC2007 test (4,952 images) with its real labels.
 
+**Try a student in the browser:** `python -m detect.export gt-s0`, open
+`detect/web/index.html` from disk, choose `runs/detect/gt-s0/student.onnx`,
+then the webcam, an image or a video. Details under [In the browser](#in-the-browser).
+
 ## Running it
 
 From the repo root, after `source setup.bash`:
@@ -48,7 +52,7 @@ anything.
 ### In the browser
 
 ```bash
-pip install onnx onnxruntime            # export only; not in requirements.txt
+pip install -r requirements.txt         # includes onnx and onnxruntime
 python -m detect.export gt-s0           # -> runs/detect/gt-s0/student.onnx (16 MB)
 ```
 
