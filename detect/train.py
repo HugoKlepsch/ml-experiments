@@ -1,7 +1,7 @@
 """Train an SSDLite student on VOC, from real labels or from the teacher's.
 
 The student is torchvision's SSDLite320 with a MobileNetV3-Large backbone: about
-3.4M parameters at 320x320, against the teacher's 43M at ~800px. Its backbone
+4.0M parameters at 320x320, against the teacher's 43.7M at ~800px. Its backbone
 starts from ImageNet weights and its detection head from scratch, so everything
 it knows about boxes and VOC classes comes from the labels it trains on.
 

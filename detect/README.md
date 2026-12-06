@@ -8,7 +8,7 @@ real labels it never trained on.
 |             | model (torchvision)            | params | input  | starts from                             |
 |-------------|--------------------------------|-------:|--------|-----------------------------------------|
 | **teacher** | Faster R-CNN v2, ResNet-50 FPN |  43.7M | ~800px | trained on COCO — never saw a VOC label |
-| **student** | SSDLite320, MobileNetV3-Large  |   3.4M | 320px  | ImageNet backbone; fresh detection head |
+| **student** | SSDLite320, MobileNetV3-Large  |   4.0M | 320px  | ImageNet backbone; fresh detection head |
 
 All 20 VOC classes are COCO classes, so the teacher's output maps straight onto
 VOC; its other 60 classes are dropped. The pool is VOC07+12 trainval (16,551
