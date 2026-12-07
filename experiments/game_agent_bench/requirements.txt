@@ -1,0 +1,9 @@
+# The games, the runner, the arena and the GA are pure stdlib. torch is for the
+# DQN, numpy for the replay buffer, and the rest for the analysis notebooks.
+# Nothing here needs a GPU: the nets are far too small to pay one back, and
+# `--device cpu` is the default.
+torch>=2.9
+numpy>=2.0
+matplotlib>=3.9
+pandas>=2.2
+jupyterlab>=4.2

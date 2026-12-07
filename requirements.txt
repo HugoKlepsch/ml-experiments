@@ -1,21 +1,13 @@
-# The games, the runner, the arena and the GA are pure stdlib. torch is for the
-# DQN and the detectors, torchvision for the detectors (detect/), onnx and
-# onnxruntime to export them for the browser demo, numpy for the
-# replay buffer and the metrics, and the rest for the analysis notebook.
+# One venv serves every experiment. Each lists its own dependencies in
+# experiments/<name>/requirements.txt and this file only includes them, so add
+# new dependencies there, not here. setup.bash reinstalls whenever any of these
+# files changes.
 #
-# This pulls the default PyPI wheel, which bundles the CUDA runtime and is a
-# ~2.5GB download. Nothing in the game bench needs a GPU -- the nets are far too
-# small to pay one back, and `--device cpu` is the default -- so if the download
-# is a problem, swap this for the CPU build (and the matching torchvision):
+# torch from PyPI bundles the CUDA runtime, a ~2.5GB download. On a machine
+# with no GPU to use, the CPU build is far smaller: add the two lines below
+# above the includes (and pin the matching +cpu torchvision if one is used).
 #     --extra-index-url https://download.pytorch.org/whl/cpu
 #     torch==2.13.0+cpu
-# The detection experiments are the exception: one student trains in about 45
-# minutes on an RTX 2080, and would take many hours on a CPU.
-torch>=2.9
-torchvision>=0.24
-onnx>=1.17           # detect/export.py: student -> ONNX for the browser demo
-onnxruntime>=1.20    # ...and the check that the export matches torch
-numpy>=2.0
-matplotlib>=3.9
-pandas>=2.2
-jupyterlab>=4.2
+
+-r experiments/game_agent_bench/requirements.txt
+-r experiments/detector_distillation/requirements.txt

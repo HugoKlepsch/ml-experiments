@@ -1,0 +1,9 @@
+# torch and torchvision for the teacher and the student, numpy for the metrics,
+# onnx and onnxruntime to export a student for the browser demo and check the
+# export matches torch. Training wants a GPU: one student takes about 45 minutes
+# on an RTX 2080, and would take many hours on a CPU.
+torch>=2.9
+torchvision>=0.24
+numpy>=2.0
+onnx>=1.17
+onnxruntime>=1.20

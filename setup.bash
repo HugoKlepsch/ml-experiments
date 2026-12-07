@@ -46,9 +46,11 @@ _mlx_setup() {
         created=1
     fi
 
-    # Reinstall only when requirements.txt actually changed. pip is fast when
+    # Reinstall only when a requirements file actually changed: the root one, or
+    # any experiment's own, which the root one includes. pip is fast when
     # everything is satisfied, but not free, and this gets sourced a lot.
-    want="$(sha256sum "$root/requirements.txt" 2>/dev/null | cut -d' ' -f1)"
+    want="$(cat "$root/requirements.txt" "$root"/experiments/*/requirements.txt 2>/dev/null \
+        | sha256sum | cut -d' ' -f1)"
     have="$(cat "$stamp" 2>/dev/null)"
     if [ "$created" = 1 ] || [ -z "$want" ] || [ "$want" != "$have" ]; then
         echo "installing requirements…"
@@ -63,17 +65,20 @@ _mlx_setup() {
     # shellcheck source=/dev/null
     . "$venv/bin/activate" || return 1
 
-    # Let `python -m train.ga …` work from any directory, not just the repo root.
+    # Each experiment is a package under experiments/, so this lets
+    # `python -m <experiment>.<module> …` work from any directory.
     case ":$PYTHONPATH:" in
-        *":$root:"*) ;;
-        *) export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$root" ;;
+        *":$root/experiments:"*) ;;
+        *) export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$root/experiments" ;;
     esac
 
+    local names
+    names="$(cd "$root/experiments" 2>/dev/null && shopt -s nullglob && for d in */__init__.py; do printf '%s ' "${d%/__init__.py}"; done)"
+
     echo "ml-experiments ready · $(python --version 2>&1) · $venv"
-    echo "  python -m unittest discover -s tests -t .   run the tests"
-    echo "  python -m core.arena snake ga dqn           compare models"
-    echo "  python serve.py                             match viewer on :8000"
-    echo "  deactivate                                  leave the environment"
+    echo "  experiments: ${names:-none yet}"
+    echo "  python -m unittest discover -s experiments/<name> -t experiments   one experiment's tests"
+    echo "  deactivate                                                       leave the environment"
 }
 
 _mlx_setup

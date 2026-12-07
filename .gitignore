@@ -4,10 +4,10 @@ __pycache__/
 .ipynb_checkpoints/
 .idea/
 
-# Sweep output: regenerated on every notebook run, and large for wide networks.
-# Curated models in models/<game>/ are committed; these are not.
-models/*/sweeps/
+# Every experiment keeps large or regenerable output in its own data/ and runs/.
+# Anything more specific goes in the experiment's own .gitignore.
+experiments/*/data/
+experiments/*/runs/
 
-# Detection: datasets, teacher caches and training runs (detect/). Gigabytes, and regenerated.
-data/
-runs/
+# Personal Claude notes: machine names and addresses stay out of this public repo.
+CLAUDE.local.md
