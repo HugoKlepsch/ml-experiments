@@ -1,0 +1,396 @@
+<!doctype html>
+<!--
+  Hand-check the teacher's boxes on a few test frames. Open this file directly (file:// is fine)
+  and choose the folder `python -m detector_distillation.handcheck --prepare` wrote
+  (data/video/handcheck/: prefill.json and frames/). Work is autosaved in this browser; Export
+  downloads handcheck.json, which goes back into that folder. Nothing is uploaded anywhere.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Check</title>
+<style>
+  :root { --bg: #f6f6f4; --panel: #fff; --fg: #1d1d1b; --muted: #6b6b66; --line: #ddddd8; --accent: #2f6fde; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --fg: #ececea; --muted: #9a9a94; --line: #34342f; --accent: #6b9bff; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif;
+         display: flex; flex-direction: column; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--panel);
+         border-bottom: 1px solid var(--line); padding: 8px 12px; }
+  .spacer { flex: 1; }
+  button, label.btn { font: inherit; padding: 5px 11px; border-radius: 7px; border: 1px solid var(--line);
+         background: var(--bg); color: var(--fg); cursor: pointer; white-space: nowrap; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary, label.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+  input[type=file] { display: none; }
+  .muted { color: var(--muted); }
+  .stats { font-variant-numeric: tabular-nums; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+  #stage { position: relative; flex: 1; min-height: 300px; background: #000; overflow: hidden; }
+  #view { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           color: #aaa; padding: 20px; text-align: center; }
+  .help { margin: 0; padding: 6px 12px; font-size: 12px; color: var(--muted); background: var(--panel);
+          border-top: 1px solid var(--line); }
+  kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <label class="btn primary" for="dir">Choose folder…</label>
+  <input id="dir" type="file" webkitdirectory multiple>
+  <span id="status" class="muted">Choose data/video/handcheck: the folder with prefill.json and frames/.</span>
+  <span class="spacer"></span>
+  <span id="progress" class="stats"></span>
+  <button id="reset" disabled title="Discard this frame's edits and go back to the teacher's boxes">Reset frame</button>
+  <button id="export" class="primary" disabled>Export handcheck.json</button>
+</div>
+<div class="bar">
+  <button id="prev" disabled title="Previous frame (P or ←)">◀</button>
+  <span id="frame-name" class="stats">—</span>
+  <button id="next" disabled title="Next frame (N or →)">▶</button>
+  <label><input type="checkbox" id="reviewed" disabled> Reviewed</label>
+  <span class="spacer"></span>
+  <span id="classes"></span>
+  <button id="region" disabled title="Draw ignore regions instead of boxes (R)">Region</button>
+  <span id="counts" class="muted stats"></span>
+</div>
+<div id="stage"><canvas id="view"></canvas><div id="empty">No folder loaded</div></div>
+<p class="help">
+  Drag on empty space to draw a box · click a box to select, drag it to move, drag a corner to resize ·
+  <kbd>1</kbd>–<kbd>5</kbd> class · <kbd>Del</kbd> delete · <kbd>D</kbd> difficult (dashed: counts as neither hit nor miss) ·
+  <kbd>R</kbd> region mode: draw, select or delete grey ignore regions (detections inside are dropped from scoring) ·
+  <kbd>H</kbd> hold to hide boxes · wheel zoom ·
+  right-drag or <kbd>Space</kbd>+drag pan · <kbd>F</kbd> fit · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo ·
+  <kbd>Enter</kbd> mark reviewed and next · <kbd>N</kbd>/<kbd>P</kbd> next/previous
+</p>
+<script>
+"use strict";
+const COLORS = ["#ff3b30", "#0a84ff", "#ffd60a", "#30d158", "#bf5af2", "#ff9f0a", "#64d2ff", "#ff375f"];
+const $ = id => document.getElementById(id);
+const canvas = $("view"), ctx = canvas.getContext("2d");
+const S = {
+  doc: null, frames: [], i: 0, files: new Map(), images: new Map(), storeKey: null,
+  cls: 0, regionMode: false, sel: null, hide: false, space: false,
+  view: { s: 1, ox: 0, oy: 0 }, drag: null, undo: new Map(), prefill: new Map(),
+};
+
+function status(text) { $("status").textContent = text; }
+function frame() { return S.frames[S.i]; }
+function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36); }
+function clone(x) { return JSON.parse(JSON.stringify(x)); }
+
+// ---- loading -------------------------------------------------------------
+$("dir").addEventListener("change", async () => {
+  S.files.clear();
+  for (const f of $("dir").files) S.files.set(f.webkitRelativePath.split("/").slice(1).join("/"), f);
+  const pre = S.files.get("prefill.json");
+  if (!pre) { status("That folder has no prefill.json: run handcheck --prepare and choose its output folder."); return; }
+  const prefill = JSON.parse(await pre.text());
+  S.storeKey = "handcheck:" + hash(prefill.classes.join("|") + "#" + prefill.frames.map(f => f.id).join(","));
+  let source = prefill, from = "the teacher's boxes (prefill.json)";
+  const exported = S.files.get("handcheck.json");
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(S.storeKey) || "null"); } catch (e) { saved = null; }
+  if (saved) { source = saved; from = "work autosaved in this browser"; }
+  else if (exported) { source = JSON.parse(await exported.text()); from = "handcheck.json in the folder"; }
+  if (source.classes.join("|") !== prefill.classes.join("|")) { status("Saved work has different classes; using prefill.json."); source = prefill; }
+  const byId = new Map(source.frames.map(f => [f.id, f]));
+  S.doc = prefill;
+  S.prefill = new Map(prefill.frames.map(f => [f.id, clone(f)]));
+  S.frames = prefill.frames.map(f => {
+    const s = byId.get(f.id) || f;
+    return { ...f, boxes: clone(s.boxes || []), regions: clone(s.regions || []), reviewed: !!s.reviewed };
+  });
+  S.images.clear(); S.undo.clear();
+  buildClassButtons();
+  for (const id of ["prev", "next", "reviewed", "region", "export", "reset"]) $(id).disabled = false;
+  $("empty").style.display = "none";
+  const firstTodo = S.frames.findIndex(f => !f.reviewed);
+  status(`${S.frames.length} frames, from ${from}.`);
+  go(firstTodo < 0 ? 0 : firstTodo);
+});
+
+function image(f) {
+  if (S.images.has(f.id)) return S.images.get(f.id);
+  const file = S.files.get(f.file);
+  const img = new Image();
+  const entry = { img, ready: false };
+  img.onload = () => { entry.ready = true; if (frame() === f) { fit(); draw(); } };
+  if (file) img.src = URL.createObjectURL(file); else status(`Missing ${f.file} in the folder.`);
+  S.images.set(f.id, entry);
+  return entry;
+}
+
+function buildClassButtons() {
+  const box = $("classes"); box.innerHTML = "";
+  S.doc.classes.forEach((name, c) => {
+    const b = document.createElement("button");
+    b.innerHTML = `<span class="swatch" style="background:${COLORS[c % COLORS.length]}"></span>${c + 1} ${name}`;
+    b.onclick = () => setClass(c);
+    b.dataset.c = c;
+    box.appendChild(b);
+  });
+}
+
+// ---- state changes -------------------------------------------------------
+function save() {
+  if (!S.storeKey) return;
+  const doc = { classes: S.doc.classes, source: S.doc.source, frames: S.frames.map(f => ({ id: f.id, reviewed: f.reviewed, boxes: f.boxes, regions: f.regions })) };
+  try { localStorage.setItem(S.storeKey, JSON.stringify(doc)); } catch (e) { status("Could not autosave in this browser: export often."); }
+}
+function pushUndo() {
+  const f = frame();
+  if (!S.undo.has(f.id)) S.undo.set(f.id, []);
+  const st = S.undo.get(f.id);
+  st.push(JSON.stringify({ boxes: f.boxes, regions: f.regions }));
+  if (st.length > 200) st.shift();
+}
+function undo() {
+  const st = S.undo.get(frame().id);
+  if (!st || !st.length) return;
+  Object.assign(frame(), JSON.parse(st.pop()));
+  S.sel = null; changed();
+}
+function changed() { save(); updateBars(); draw(); }
+function go(i) {
+  if (!S.frames.length) return;
+  S.i = Math.max(0, Math.min(S.frames.length - 1, i));
+  S.sel = null; S.drag = null;
+  image(frame());
+  if (S.i + 1 < S.frames.length) image(S.frames[S.i + 1]);
+  fit(); updateBars(); draw();
+}
+function setClass(c) {
+  if (!S.doc || c >= S.doc.classes.length) return;
+  S.cls = c;
+  if (S.sel && S.sel.kind === "box") { pushUndo(); frame().boxes[S.sel.idx].cls = c; changed(); }
+  else updateBars();
+}
+function items(kind) { return kind === "box" ? frame().boxes : frame().regions; }
+function deleteSel() {
+  if (!S.sel) return;
+  pushUndo(); items(S.sel.kind).splice(S.sel.idx, 1); S.sel = null; changed();
+}
+
+function updateBars() {
+  if (!S.doc) return;
+  const f = frame();
+  $("frame-name").textContent = `${S.i + 1}/${S.frames.length}  ${f.id}  (${f.video}, ${Math.floor(f.t / 60)}:${String(Math.round(f.t % 60)).padStart(2, "0")})`;
+  $("reviewed").checked = f.reviewed;
+  const done = S.frames.filter(x => x.reviewed).length;
+  $("progress").textContent = `${done}/${S.frames.length} reviewed`;
+  const per = S.doc.classes.map((_, c) => f.boxes.filter(b => b.cls === c).length);
+  const hard = f.boxes.filter(b => b.difficult).length;
+  $("counts").textContent = `${f.boxes.length} boxes (${per.join(" / ")}), ${hard} difficult, ${f.regions.length} regions`;
+  for (const b of $("classes").children) b.classList.toggle("on", +b.dataset.c === S.cls && !S.regionMode);
+  $("region").classList.toggle("on", S.regionMode);
+}
+
+// ---- view ----------------------------------------------------------------
+function resize() {
+  const dpr = window.devicePixelRatio || 1, r = $("stage").getBoundingClientRect();
+  canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+  if (!(S.view.s > 0) || !S.zoomed) fit();  // keep a zoom the user chose; otherwise follow the new size
+  draw();
+}
+function fit() {
+  const f = frame(); if (!f) return;
+  const r = $("stage").getBoundingClientRect();
+  const s = Math.min(r.width / f.width, r.height / f.height);
+  S.view = { s, ox: (r.width - f.width * s) / 2, oy: (r.height - f.height * s) / 2 };
+  S.zoomed = false;
+}
+const toImg = (x, y) => [(x - S.view.ox) / S.view.s, (y - S.view.oy) / S.view.s];
+const toScr = (x, y) => [x * S.view.s + S.view.ox, y * S.view.s + S.view.oy];
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const f = frame(); if (!f) return;
+  const entry = image(f); if (!entry.ready) return;
+  const { s, ox, oy } = S.view;
+  ctx.imageSmoothingEnabled = s < 3;
+  ctx.drawImage(entry.img, ox, oy, f.width * s, f.height * s);
+  if (S.hide) return;
+  const rect = (b) => { const [x1, y1] = toScr(b.x1, b.y1), [x2, y2] = toScr(b.x2, b.y2); return [x1, y1, x2 - x1, y2 - y1]; };
+  f.regions.forEach((g, i) => {
+    const sel = S.sel && S.sel.kind === "region" && S.sel.idx === i;
+    ctx.fillStyle = "rgba(170,170,170,0.35)"; ctx.fillRect(...rect(g));
+    ctx.setLineDash([6, 4]); ctx.lineWidth = sel ? 3 : 1.5; ctx.strokeStyle = sel ? "#fff" : "#ccc";
+    ctx.strokeRect(...rect(g));
+  });
+  f.boxes.forEach((b, i) => {
+    const sel = S.sel && S.sel.kind === "box" && S.sel.idx === i;
+    ctx.setLineDash(b.difficult ? [4, 3] : []);
+    ctx.lineWidth = sel ? 3 : 1.5;
+    ctx.strokeStyle = COLORS[b.cls % COLORS.length];
+    ctx.strokeRect(...rect(b));
+  });
+  ctx.setLineDash([]);
+  if (S.sel) {
+    const b = items(S.sel.kind)[S.sel.idx];
+    if (b) for (const [x, y] of corners(b)) { const [sx, sy] = toScr(x, y); ctx.fillStyle = "#fff"; ctx.fillRect(sx - 4, sy - 4, 8, 8); ctx.strokeStyle = "#000"; ctx.lineWidth = 1; ctx.strokeRect(sx - 4, sy - 4, 8, 8); }
+  }
+  if (S.drag && S.drag.mode === "draw") {
+    const b = S.drag.box;
+    ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = S.drag.kind === "region" ? "#ccc" : COLORS[S.cls % COLORS.length];
+    ctx.strokeRect(...rect(b)); ctx.setLineDash([]);
+  }
+}
+const corners = b => [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
+
+// ---- mouse ---------------------------------------------------------------
+function hit(x, y) {
+  // A corner handle of the selected item first, then the smallest item under the pointer. Only
+  // regions respond in region mode and only boxes outside it, so drawing a person inside a crowd
+  // region never drags the region along.
+  const tol = 7 / S.view.s;
+  const kind = S.regionMode ? "region" : "box";
+  if (S.sel && S.sel.kind === kind) {
+    const b = items(kind)[S.sel.idx];
+    const k = b ? corners(b).findIndex(([cx, cy]) => Math.abs(cx - x) <= tol && Math.abs(cy - y) <= tol) : -1;
+    if (k >= 0) return { ...S.sel, corner: k };
+  }
+  let best = null, bestArea = Infinity;
+  const pad = 3 / S.view.s;
+  items(kind).forEach((b, idx) => {
+    if (x >= b.x1 - pad && x <= b.x2 + pad && y >= b.y1 - pad && y <= b.y2 + pad) {
+      const area = (b.x2 - b.x1) * (b.y2 - b.y1);
+      if (area < bestArea) { best = { kind, idx }; bestArea = area; }
+    }
+  });
+  return best;
+}
+function clampBox(b) {
+  const f = frame();
+  const x1 = Math.min(b.x1, b.x2), x2 = Math.max(b.x1, b.x2), y1 = Math.min(b.y1, b.y2), y2 = Math.max(b.y1, b.y2);
+  b.x1 = Math.max(0, x1); b.y1 = Math.max(0, y1); b.x2 = Math.min(f.width, x2); b.y2 = Math.min(f.height, y2);
+  return b;
+}
+function pos(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("mousedown", e => {
+  if (!S.doc) return;
+  const [mx, my] = pos(e), [x, y] = toImg(mx, my);
+  if (e.button === 1 || e.button === 2 || S.space) {
+    S.drag = { mode: "pan", mx, my, ox: S.view.ox, oy: S.view.oy }; e.preventDefault(); return;
+  }
+  if (e.button !== 0) return;
+  const h = hit(x, y);
+  if (h && h.corner !== undefined) {
+    pushUndo(); S.drag = { mode: "resize", corner: h.corner, item: items(h.kind)[h.idx] };
+  } else if (h && S.sel && h.kind === S.sel.kind && h.idx === S.sel.idx) {
+    pushUndo(); const b = items(h.kind)[h.idx];
+    S.drag = { mode: "move", x, y, orig: { ...b }, item: b };
+  } else if (h) {
+    S.sel = h; S.drag = { mode: "select", mx, my, x, y }; draw();
+  } else {
+    S.sel = null;
+    S.drag = { mode: "draw", kind: S.regionMode ? "region" : "box", box: { x1: x, y1: y, x2: x, y2: y } };
+    draw();
+  }
+});
+window.addEventListener("mousemove", e => {
+  if (!S.drag) return;
+  const [mx, my] = pos(e), [x, y] = toImg(mx, my), d = S.drag;
+  if (d.mode === "pan") { S.view.ox = d.ox + mx - d.mx; S.view.oy = d.oy + my - d.my; S.zoomed = true; }
+  else if (d.mode === "draw") { d.box.x2 = x; d.box.y2 = y; }
+  else if (d.mode === "move") {
+    const f = frame(), w = d.orig.x2 - d.orig.x1, h = d.orig.y2 - d.orig.y1;
+    const nx = Math.max(0, Math.min(f.width - w, d.orig.x1 + x - d.x)), ny = Math.max(0, Math.min(f.height - h, d.orig.y1 + y - d.y));
+    Object.assign(d.item, { x1: nx, y1: ny, x2: nx + w, y2: ny + h });
+  } else if (d.mode === "resize") {
+    const b = d.item;
+    if (d.corner === 0 || d.corner === 3) b.x1 = x; else b.x2 = x;
+    if (d.corner === 0 || d.corner === 1) b.y1 = y; else b.y2 = y;
+  } else if (d.mode === "select" && Math.hypot(mx - d.mx, my - d.my) > 4) {
+    // Dragging from inside an unselected item draws a new box there instead (e.g. a person in a region).
+    S.sel = null; S.drag = { mode: "draw", kind: S.regionMode ? "region" : "box", box: { x1: d.x, y1: d.y, x2: x, y2: y } };
+  }
+  draw();
+});
+window.addEventListener("mouseup", () => {
+  const d = S.drag; S.drag = null;
+  if (!d) return;
+  if (d.mode === "draw") {
+    const b = clampBox({ ...d.box });
+    if ((b.x2 - b.x1) * S.view.s >= 4 && (b.y2 - b.y1) * S.view.s >= 4) {
+      pushUndo();
+      if (d.kind === "region") { frame().regions.push(b); S.sel = { kind: "region", idx: frame().regions.length - 1 }; }
+      else { frame().boxes.push({ ...b, cls: S.cls, difficult: false }); S.sel = { kind: "box", idx: frame().boxes.length - 1 }; }
+      changed(); return;
+    }
+  } else if (d.mode === "resize" || d.mode === "move") { clampBox(d.item); changed(); return; }
+  draw();
+});
+canvas.addEventListener("wheel", e => {
+  if (!S.doc) return;
+  e.preventDefault();
+  const [mx, my] = pos(e), f = frame(), r = $("stage").getBoundingClientRect();
+  const minS = 0.5 * Math.min(r.width / f.width, r.height / f.height);
+  const s = Math.max(minS, Math.min(16, S.view.s * Math.exp(-e.deltaY * 0.0015)));
+  S.view.ox = mx - (mx - S.view.ox) * s / S.view.s; S.view.oy = my - (my - S.view.oy) * s / S.view.s; S.view.s = s;
+  S.zoomed = true;
+  draw();
+}, { passive: false });
+
+// ---- keys ----------------------------------------------------------------
+window.addEventListener("keydown", e => {
+  if (!S.doc || e.target.tagName === "INPUT" && e.target.type !== "checkbox") return;
+  const k = e.key;
+  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "z") { undo(); e.preventDefault(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (k >= "1" && k <= "9") setClass(+k - 1);
+  else if (k === "Delete" || k === "Backspace" || k === "x") deleteSel();
+  else if (k === "d" && S.sel && S.sel.kind === "box") { pushUndo(); const b = frame().boxes[S.sel.idx]; b.difficult = !b.difficult; changed(); }
+  else if (k === "r") toggleRegionMode();
+  else if (k === "h") { S.hide = true; draw(); }
+  else if (k === " ") { S.space = true; canvas.style.cursor = "grab"; }
+  else if (k === "f") { fit(); draw(); }
+  else if (k === "n" || k === "ArrowRight") go(S.i + 1);
+  else if (k === "p" || k === "ArrowLeft") go(S.i - 1);
+  else if (k === "Enter") { frame().reviewed = true; save(); go(S.i + 1); }
+  else if (k === "Escape") { S.sel = null; S.drag = null; draw(); }
+  else return;
+  e.preventDefault();
+});
+window.addEventListener("keyup", e => {
+  if (e.key === "h") { S.hide = false; draw(); }
+  if (e.key === " ") { S.space = false; canvas.style.cursor = "crosshair"; }
+});
+
+// ---- buttons -------------------------------------------------------------
+$("prev").onclick = () => go(S.i - 1);
+$("next").onclick = () => go(S.i + 1);
+function toggleRegionMode() { S.regionMode = !S.regionMode; S.sel = null; updateBars(); draw(); }
+$("region").onclick = () => { toggleRegionMode(); $("region").blur(); };
+$("reviewed").onchange = () => { frame().reviewed = $("reviewed").checked; changed(); $("reviewed").blur(); };
+$("reset").onclick = () => {
+  if (!confirm("Discard every edit to this frame and restore the teacher's boxes?")) return;
+  pushUndo(); const p = S.prefill.get(frame().id);
+  Object.assign(frame(), { boxes: clone(p.boxes), regions: clone(p.regions || []), reviewed: false });
+  S.sel = null; changed();
+};
+$("export").onclick = () => {
+  const round = b => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, typeof v === "number" && k !== "cls" ? Math.round(v * 10) / 10 : v]));
+  const doc = { classes: S.doc.classes, source: S.doc.source, exported: new Date().toISOString(),
+    frames: S.frames.map(f => ({ id: f.id, file: f.file, video: f.video, t: f.t, width: f.width, height: f.height,
+      reviewed: f.reviewed, boxes: f.boxes.map(round), regions: f.regions.map(round) })) };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 1)], { type: "application/json" }));
+  a.download = "handcheck.json"; a.click();
+  status(`Exported ${doc.frames.filter(f => f.reviewed).length} reviewed frames: move handcheck.json into the handcheck folder.`);
+};
+new ResizeObserver(resize).observe($("stage"));
+</script>
+</body>
+</html>

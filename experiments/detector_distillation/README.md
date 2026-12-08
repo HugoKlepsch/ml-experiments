@@ -14,6 +14,10 @@ All 20 VOC classes are COCO classes, so the teacher's output maps straight onto
 VOC; its other 60 classes are dropped. The pool is VOC07+12 trainval (16,551
 images); the judge is VOC2007 test (4,952 images) with its real labels.
 
+A second part drops human labels altogether: the same teacher labels three
+YouTube videos a frame a second, and a YOLO26s student trains on those labels
+at full 720p, from random weights. See [Video](#video-no-human-labels-at-all).
+
 **Try a student in the browser:** `python -m detector_distillation.export gt-s0`,
 open `web/index.html` from disk, choose `runs/gt-s0/student.onnx`, then the
 webcam, an image or a video. Details under [In the browser](#in-the-browser).
@@ -31,7 +35,7 @@ python -m detector_distillation.train --labels teacher  # hard labels: teacher b
 python -m detector_distillation.report                  # every run, and each config over its seeds
 python -m detector_distillation.rescore                 # re-score saved runs after adding an answer key
 
-python -m unittest discover -s experiments/detector_distillation -t experiments  # 28 tests, from the repo root
+python -m unittest discover -s experiments/detector_distillation -t experiments  # 43 tests, from the repo root
 ```
 
 The official VOC server can be very slow — it managed ~80 KB/s, about ten
@@ -49,10 +53,16 @@ anything.
 | `report.py`        | tabulates student runs, with each config's spread over seeds              |
 | `rescore.py`       | re-scores saved students against the current answer keys                  |
 | `export.py`        | exports a student to ONNX for the browser demo                            |
+| `video.py`         | downloads the videos, keeps a frame a second, splits each video by time   |
+| `video_label.py`   | labels every frame with the teacher; writes the YOLO dataset of 5 classes |
+| `video_train.py`   | trains a YOLO26s student on the frames, from random or COCO weights       |
+| `handcheck.py`     | picks test frames to check by hand, loads the checked labels              |
+| `video_score.py`   | scores video students and teacher variants on the held-out frames         |
 | `web/index.html`   | the browser demo: webcam, image or video, no server needed                |
+| `web/handcheck.html` | the page for correcting the teacher's boxes on the hand-check frames    |
 | `tests/`           | unit tests                                                                |
 | `requirements.txt` | this experiment's dependencies                                            |
-| `data/`, `runs/`   | VOC, teacher caches and student runs — all gitignored                     |
+| `data/`, `runs/`   | VOC, videos, frames, teacher caches and student runs — all gitignored     |
 
 ### In the browser
 
@@ -183,3 +193,134 @@ scarce and images are not.
   object or background.
 - **Longer training.** 60 epochs is a tenth of torchvision's COCO schedule; the
   gap may grow or shrink with more.
+
+## Video: no human labels at all
+
+On VOC, the teacher-trained student can at best match one trained on VOC's own
+labels: same images, worse labels. Distillation's strength is elsewhere. A
+teacher can label footage that nobody has labelled, as much of it as there is.
+This part does only that. Three YouTube videos, a frame a second, every frame
+labelled by the teacher, and a student trained on those labels at full 720p.
+No human label trains anything here, and the main student starts from random
+weights, so everything it knows came through the teacher.
+
+| video         | what                                                      | minutes | train | val | test  |
+|---------------|-----------------------------------------------------------|--------:|------:|----:|------:|
+| `timessquare` | Times Square webcam, panning between several views, day   |    97.4 | 4,383 | 262 | 1,139 |
+| `nycnight`    | walking around Manhattan at night                         |    34.0 | 1,530 |  72 |   378 |
+| `chicagojazz` | walking through the Chicago Jazz Festival crowd, day      |    35.6 | 1,604 |  76 |   398 |
+| all           |                                                           |   167.0 | 7,517 | 410 | 1,915 |
+
+Each video is split by time, never frame by frame: the first 75% trains, the
+next 5% validates (it picks the best epoch), the last 20% tests, and 30
+seconds are dropped before each of the later blocks. Frames a second apart are
+near-duplicates, so a random split would put a twin of every test frame in
+training. The frames stay in `data/`, which is gitignored: this repo is
+public, and they show identifiable people.
+
+### The teacher
+
+Still torchvision's Faster R-CNN v2, though a newer one was tried. On ten
+Times Square frames, one every ten minutes, people found at score ≥ 0.5:
+
+| teacher                         | input             | people | ms/frame | COCO mAP |
+|---------------------------------|-------------------|-------:|---------:|---------:|
+| Faster R-CNN v2 (ResNet-50 FPN) | 1333×750          |    629 |          |     46.7 |
+| YOLO26x (Ultralytics, newest)   | 1280              |     67 |       76 |     57.5 |
+| YOLO26x                         | 1920 (upscaled)   |    300 |      154 |          |
+| YOLO11x                         | 1920 (upscaled)   |    337 |      154 |     54.7 |
+
+The two models' scores are not on one scale, so the counts are backed by
+agreement. Of Faster R-CNN's people, YOLO26x at 1920 finds 40%; of YOLO26x's,
+Faster R-CNN finds 84%. Of 36 people only Faster R-CNN found, chosen at random
+and inspected by eye, about four in five are real: seated, half hidden or
+motion-blurred. It does make mistakes, such as a statue labelled a person. The
+likely reason is resolution. These people are small (median 46 px tall, 18 px
+wide, with one in twenty under 25 px), Faster R-CNN has a stride-4 feature map
+(P2) where YOLO's finest is stride 8, and YOLO was trained at 640 px where
+people are bigger. COCO mAP did not predict which teacher is better on this
+footage.
+
+Every frame was labelled in 14 minutes on the RTX 2080 (about 12 frames/s),
+keeping all 80 COCO classes down to score 0.05, as on VOC. torchvision resizes
+to 800 on the short side capped at 1333 on the long, so a 720p frame is seen
+at 1333×750. `--scale` and `--hflip` give bigger and mirrored variants to
+compare on the hand-checked frames.
+
+### What the student learns
+
+The five classes the teacher detects most in the training frames at score
+≥ 0.5, chosen without looking at the test frames:
+
+| class         | train boxes | per frame | test boxes |
+|---------------|------------:|----------:|-----------:|
+| person        |     332,963 |      44.3 |     83,682 |
+| car           |      44,310 |       5.9 |      9,112 |
+| truck         |       9,110 |       1.2 |      1,285 |
+| handbag       |       8,012 |       1.1 |      1,486 |
+| traffic light |       7,400 |       1.0 |      1,292 |
+
+Bus was sixth. This is a people detector with a few side classes: nine boxes in
+ten are people.
+
+### The students
+
+Ultralytics YOLO26s, 10.0M parameters with a five-class head, trained at 1280
+so frames go in at full resolution (padded to 1280×736 at inference), twice:
+
+- **scratch**: random weights, so the student owes nothing to human labels
+  except what reached it through the teacher
+- **coco**: Ultralytics' COCO-pretrained weights with a fresh five-class
+  head, to measure what training from scratch costs
+
+Both use Ultralytics' recipe unchanged apart from the schedule: mosaic and
+scale augmentation, the MuSGD optimizer at lr 0.01 (its automatic choice), and
+150 epochs with no early stopping. Batch 8 runs out of memory at 1280 on the
+2080, so each step takes 4 frames, accumulated to an effective batch of 64. An
+epoch is 1,880 steps and takes about 6 minutes with validation, so a run takes
+about 15 hours. Each
+is a single seed. On VOC, seeds differed by 0.001–0.002 mAP50; nothing yet
+says how much these runs vary, so small gaps between them mean little.
+
+### Judging without labels
+
+Scoring against the teacher's test labels only measures how well a student
+copies the teacher. To measure how right it is, 30 test frames (10 per video,
+spread evenly across each test block) get hand-checked labels.
+`handcheck --prepare` pre-fills them with the teacher's boxes at score ≥ 0.3:
+1,724 boxes, about 100 per Times Square frame and 15–60 on the walks. The low
+threshold is deliberate, because deleting a wrong box is quicker than drawing
+a missed one. In `web/handcheck.html`, you delete wrong boxes, draw missed
+ones, fix classes and mark each frame reviewed. Two escape hatches keep crowds
+tractable:
+
+- **Difficult** (dashed): a real but ambiguous object, such as a person on a
+  billboard. Detections on it count as neither hit nor miss.
+- **Region** (grey): an area not worth boxing one by one, such as a dense
+  crowd. Detections mostly inside it are dropped before scoring.
+
+Pre-filling from one teacher biases the hand labels toward its box edges. That
+matters little at IoU 0.5 but more at 0.75 and above, so compare teacher
+variants on mAP50.
+
+### Running it
+
+```bash
+python -m detector_distillation.video --download --extract   # three videos (~2.3 GB), 10,022 frames
+python -m detector_distillation.video_label --dataset         # ~14 min on an RTX 2080, then the YOLO dataset
+python -m detector_distillation.handcheck --prepare           # 30 test frames to correct in web/handcheck.html
+python -m detector_distillation.video_train --init scratch    # ~15 h on an RTX 2080
+python -m detector_distillation.video_train --init coco       # ~15 h
+python -m detector_distillation.video_score                   # students vs hand-checked and teacher labels
+```
+
+To hand-check, copy `data/video/handcheck/` to the machine you label on, open
+`web/handcheck.html` from disk, and choose that folder. Work is autosaved in
+the browser. Export writes `handcheck.json`; put it in the folder and copy it
+back before running `video_score`, which then also scores the teacher variants
+on those frames.
+
+### Results
+
+Both students started training on 2026-12-08; this section fills in when they
+finish.
