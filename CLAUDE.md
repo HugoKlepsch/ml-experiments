@@ -22,6 +22,8 @@ No experiment defines what this repo is about.
   experiment's own `.gitignore`.
 - Keep the root `README.md` neutral: it describes the repo and lists the
   experiments in its table, one line each. A new experiment adds its row there.
+- One person works in this repo, so commit straight to `main`: no feature
+  branches or pull requests unless asked.
 
 ## Names
 
