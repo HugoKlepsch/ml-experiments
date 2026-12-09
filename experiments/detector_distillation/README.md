@@ -16,7 +16,9 @@ images); the judge is VOC2007 test (4,952 images) with its real labels.
 
 A second part drops human labels altogether: the same teacher labels three
 YouTube videos a frame a second, and a YOLO26s student trains on those labels
-at full 720p, from random weights. See [Video](#video-no-human-labels-at-all).
+at full 720p, from random weights. It runs 7.6 times faster than the teacher
+and scores 0.65 mAP50 against the teacher's own labels, against 0.71 for a
+COCO-pretrained twin. See [Video](#video-no-human-labels-at-all).
 
 **Try a student in the browser:** `python -m detector_distillation.export gt-s0`,
 open `web/index.html` from disk, choose `runs/gt-s0/student.onnx`, then the
@@ -35,7 +37,7 @@ python -m detector_distillation.train --labels teacher  # hard labels: teacher b
 python -m detector_distillation.report                  # every run, and each config over its seeds
 python -m detector_distillation.rescore                 # re-score saved runs after adding an answer key
 
-python -m unittest discover -s experiments/detector_distillation -t experiments  # 43 tests, from the repo root
+python -m unittest discover -s experiments/detector_distillation -t experiments  # 46 tests, from the repo root
 ```
 
 The official VOC server can be very slow — it managed ~80 KB/s, about ten
@@ -244,8 +246,10 @@ footage.
 Every frame was labelled in 14 minutes on the RTX 2080 (about 12 frames/s),
 keeping all 80 COCO classes down to score 0.05, as on VOC. torchvision resizes
 to 800 on the short side capped at 1333 on the long, so a 720p frame is seen
-at 1333×750. `--scale` and `--hflip` give bigger and mirrored variants to
-compare on the hand-checked frames.
+at 1333×750. `--scale` and `--hflip` give bigger and mirrored variants. They
+were not compared, because judging them needs hand-checked frames (see
+[Judging without labels](#judging-without-labels)), so the plain teacher
+labelled everything.
 
 ### What the student learns
 
@@ -277,22 +281,29 @@ Both use Ultralytics' recipe unchanged apart from the schedule: mosaic and
 scale augmentation, the MuSGD optimizer at lr 0.01 (its automatic choice), and
 150 epochs with no early stopping. Batch 8 runs out of memory at 1280 on the
 2080, so each step takes 4 frames, accumulated to an effective batch of 64. An
-epoch is 1,880 steps and takes about 6 minutes with validation, so a run takes
-about 15 hours. Each
-is a single seed. On VOC, seeds differed by 0.001–0.002 mAP50; nothing yet
-says how much these runs vary, so small gaps between them mean little.
+epoch is 1,880 steps and takes about 5 minutes with validation, so a run takes
+about 13 hours. Each is a single seed. On VOC, seeds differed by 0.001–0.002
+mAP50; nothing yet says how much these runs vary, so small gaps between them
+mean little.
 
 ### Judging without labels
 
-Scoring against the teacher's test labels only measures how well a student
-copies the teacher. To measure how right it is, 30 test frames (10 per video,
-spread evenly across each test block) get hand-checked labels.
-`handcheck --prepare` pre-fills them with the teacher's boxes at score ≥ 0.3:
-1,724 boxes, about 100 per Times Square frame and 15–60 on the walks. The low
-threshold is deliberate, because deleting a wrong box is quicker than drawing
-a missed one. In `web/handcheck.html`, you delete wrong boxes, draw missed
-ones, fix classes and mark each frame reviewed. Two escape hatches keep crowds
-tractable:
+Every score in [Results](#results) is against the teacher's own labels on the
+test frames, so it measures how well a student copies the teacher, not how
+often it is right. A perfect copy scores 1.0, mistakes and all. A student that
+is right where the teacher is wrong loses points for it, and that is most
+likely for the COCO-pretrained one, which knows these classes from human
+labels too.
+
+Measuring correctness needs human labels on some test frames. The tools for
+that are here but went unused, because checking 30 frames meant reviewing
+1,724 boxes. `handcheck --prepare` picks 30 test frames (10 per video, spread
+evenly across each test block) and pre-fills them with the teacher's boxes at
+score ≥ 0.3: about 100 boxes per Times Square frame and 15–60 on the walks. The
+low threshold is deliberate, because deleting a wrong box is quicker than
+drawing a missed one. In `web/handcheck.html`, you delete wrong boxes, draw
+missed ones, fix classes and mark each frame reviewed. Two escape hatches keep
+crowds tractable:
 
 - **Difficult** (dashed): a real but ambiguous object, such as a person on a
   billboard. Detections on it count as neither hit nor miss.
@@ -308,10 +319,10 @@ variants on mAP50.
 ```bash
 python -m detector_distillation.video --download --extract   # three videos (~2.3 GB), 10,022 frames
 python -m detector_distillation.video_label --dataset         # ~14 min on an RTX 2080, then the YOLO dataset
-python -m detector_distillation.handcheck --prepare           # 30 test frames to correct in web/handcheck.html
-python -m detector_distillation.video_train --init scratch    # ~15 h on an RTX 2080
-python -m detector_distillation.video_train --init coco       # ~15 h
-python -m detector_distillation.video_score                   # students vs hand-checked and teacher labels
+python -m detector_distillation.video_train --init scratch    # ~13 h on an RTX 2080
+python -m detector_distillation.video_train --init coco       # ~13 h
+python -m detector_distillation.video_score                   # ~1 min: students vs the teacher's labels, and speeds
+python -m detector_distillation.handcheck --prepare           # optional: 30 test frames to correct by hand
 ```
 
 To hand-check, copy `data/video/handcheck/` to the machine you label on, open
@@ -322,5 +333,45 @@ on those frames.
 
 ### Results
 
-Both students started training on 2026-12-08; this section fills in when they
-finish.
+On the 1,915 test frames, against the teacher's labels at score ≥ 0.5 (VOC
+matching rules, up to 300 detections per frame). Speed is per frame on the RTX
+2080 at batch 1 in fp16, forward pass only, with the frame already decoded.
+
+| model                       | starts from | mAP50 | mAP50:95 | ms/frame |
+|-----------------------------|-------------|------:|---------:|---------:|
+| teacher: Faster R-CNN v2    | COCO        |     — |        — |     43.9 |
+| student: YOLO26s            | COCO        | 0.714 |    0.519 |      5.8 |
+| student: YOLO26s            | random      | 0.647 |    0.461 |      5.8 |
+
+AP50 per class, with how many teacher boxes each class had to learn from:
+
+| class         | train boxes | COCO start | random start |
+|---------------|------------:|-----------:|-------------:|
+| person        |     332,963 |      0.848 |        0.825 |
+| car           |      44,310 |      0.889 |        0.877 |
+| truck         |       9,110 |      0.653 |        0.647 |
+| handbag       |       8,012 |      0.523 |        0.364 |
+| traffic light |       7,400 |      0.656 |        0.521 |
+
+- **The students are 7.6 times faster than the teacher** at about the same
+  input size (1280×736 against 1333×750): about 170 frames a second against
+  23.
+- **From random weights, the common classes are nearly free.** On people and
+  cars, the classes with tens of thousands of boxes, the scratch student is
+  within 0.025 AP50 of the COCO-started one. The gap is in the rare classes:
+  handbag 0.36 against 0.52, and traffic light 0.52 against 0.66. About 8,000
+  boxes each, mostly near-duplicates a second apart, are not enough to learn a
+  class from nothing. The COCO student already knew what a handbag looks like.
+- **Pretraining is worth more than the whole schedule.** After one epoch the
+  COCO student scored 0.711 val mAP50, more than the scratch student's best
+  (0.672) after 150.
+- **Both overfit, and more than half of each run was wasted.** Val mAP50:95
+  peaked at epoch 72 for scratch and 47 for COCO, about where val loss bottomed
+  out. After that val scores sagged while training loss kept falling. `best.pt`
+  is the peak epoch, so nothing was lost but time: about 7 of the scratch run's
+  13 hours and 9 of the COCO run's.
+  Three videos give less to learn from than 7,517 frames suggests, and more
+  footage would now help more than more epochs.
+
+These are agreement scores, so [the caveat above](#judging-without-labels)
+applies. Each run is one seed.

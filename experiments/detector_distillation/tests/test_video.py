@@ -5,13 +5,16 @@ Nothing here needs a video, a GPU or ultralytics.
 
 import importlib.util
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import torch
 
-from detector_distillation import handcheck, video, video_label, video_train
+from detector_distillation import handcheck, video, video_label, video_score, video_train
 
 HAS_TORCHVISION = importlib.util.find_spec("torchvision") is not None
 needs_torchvision = unittest.skipUnless(HAS_TORCHVISION, "needs torchvision")
@@ -147,6 +150,46 @@ class TestTrainConfig(unittest.TestCase):
             video_train.train(epoch=10)
         with self.assertRaises(ValueError):
             video_train.train(init="imagenet")
+
+
+class FakeYOLO:
+    """Stands in for ultralytics.YOLO: one box per frame, and a record of what predict was given."""
+
+    names = {0: "person", 1: "car"}
+
+    def __init__(self, weights):
+        self.calls = []
+        FakeYOLO.last = self
+
+    def predict(self, source, **kwargs):
+        self.calls.append(source)
+        boxes = types.SimpleNamespace(xyxy=torch.tensor([[1.0, 2.0, 3.0, 4.0]]), conf=torch.tensor([0.9]),
+                                      cls=torch.tensor([1.0]))
+        return [types.SimpleNamespace(boxes=boxes, speed={"inference": float(len(self.calls))})]
+
+
+class TestStudentPredictions(unittest.TestCase):
+    def setUp(self):
+        fake = types.SimpleNamespace(YOLO=FakeYOLO, settings=types.SimpleNamespace(update=lambda d: None))
+        patcher = mock.patch.dict(sys.modules, {"ultralytics": fake})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.records = [{"id": f"v-{k:05d}", "path": f"/frames/v-{k:05d}.jpg"} for k in range(12)]
+
+    def test_frames_go_in_one_at_a_time(self):
+        # A list would be loaded as one batch: the whole test set at once on the GPU.
+        preds, _ = video_score.yolo_preds("best.pt", self.records, ["person", "car"])
+        self.assertEqual(FakeYOLO.last.calls, [r["path"] for r in self.records])
+        self.assertEqual(list(preds), [r["id"] for r in self.records])
+        self.assertEqual(preds["v-00000"]["labels"].tolist(), [2])  # 1-based for the metrics
+
+    def test_speed_skips_the_warm_up_frames(self):
+        _, ms = video_score.yolo_preds("best.pt", self.records, ["person", "car"])
+        self.assertEqual(ms, (11 + 12) / 2)  # frames 11 and 12 only
+
+    def test_class_names_must_match_the_dataset(self):
+        with self.assertRaises(ValueError):
+            video_score.yolo_preds("best.pt", self.records, ["person", "truck"])
 
 
 if __name__ == "__main__":
