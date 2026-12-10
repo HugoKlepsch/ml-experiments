@@ -141,15 +141,24 @@ class TestHandcheck(unittest.TestCase):
 class TestTrainConfig(unittest.TestCase):
     def test_default_names(self):
         cfg = dict(video_train.DEFAULTS)
-        self.assertEqual(video_train.default_name(cfg), "video-scratch-e150")
-        self.assertEqual(video_train.default_name({**cfg, "init": "coco", "fraction": 0.1, "seed": 2}),
-                         "video-coco-e150-f0.1-s2")
+        self.assertEqual(video_train.default_name(cfg), "video-s-scratch-top2-e75")
+        self.assertEqual(video_train.default_name({**cfg, "model": "yolo26s-p2"}), "video-s-p2-scratch-top2-e75")
+        self.assertEqual(video_train.default_name({**cfg, "init": "coco", "top": 5, "fraction": 0.1, "seed": 2}),
+                         "video-s-coco-top5-e75-f0.1-s2")
 
     def test_bad_parameters_are_rejected_before_any_work(self):
         with self.assertRaises(TypeError):
             video_train.train(epoch=10)
         with self.assertRaises(ValueError):
             video_train.train(init="imagenet")
+        with self.assertRaises(ValueError):
+            video_train.train(model="yolo26m")
+        with self.assertRaises(ValueError):  # no COCO checkpoint has a stride-4 head
+            video_train.train(model="yolo26s-p2", init="coco")
+
+    def test_each_class_count_has_its_own_dataset(self):
+        self.assertEqual(video_label.dataset_dir(2, "/d"), Path("/d/yolo-top2"))
+        self.assertEqual(video_label.dataset_dir(5, "/d"), Path("/d/yolo-top5"))
 
 
 class FakeYOLO:
@@ -178,18 +187,75 @@ class TestStudentPredictions(unittest.TestCase):
 
     def test_frames_go_in_one_at_a_time(self):
         # A list would be loaded as one batch: the whole test set at once on the GPU.
-        preds, _ = video_score.yolo_preds("best.pt", self.records, ["person", "car"])
+        preds, _, _ = video_score.yolo_preds("best.pt", self.records)
         self.assertEqual(FakeYOLO.last.calls, [r["path"] for r in self.records])
         self.assertEqual(list(preds), [r["id"] for r in self.records])
         self.assertEqual(preds["v-00000"]["labels"].tolist(), [2])  # 1-based for the metrics
 
     def test_speed_skips_the_warm_up_frames(self):
-        _, ms = video_score.yolo_preds("best.pt", self.records, ["person", "car"])
+        _, ms, _ = video_score.yolo_preds("best.pt", self.records)
         self.assertEqual(ms, (11 + 12) / 2)  # frames 11 and 12 only
 
-    def test_class_names_must_match_the_dataset(self):
-        with self.assertRaises(ValueError):
-            video_score.yolo_preds("best.pt", self.records, ["person", "truck"])
+    def test_classes_come_from_the_model(self):
+        _, _, classes = video_score.yolo_preds("best.pt", self.records)
+        self.assertEqual(classes, ["person", "car"])
+
+
+def boxes_at(*xs, h=40):
+    """Boxes 10 px wide and h tall, side by side at the given x positions."""
+    return torch.tensor([[x, 0.0, x + 10.0, float(h)] for x in xs]).reshape(-1, 4)
+
+
+class TestScoring(unittest.TestCase):
+    def test_teacher_key_keeps_a_score_band_in_the_student_classes(self):
+        categories = ["__background__", "person", "bicycle", "car"]
+        d = {"f": {"boxes": boxes_at(0, 20, 40, 60), "scores": torch.tensor([0.9, 0.55, 0.3, 0.7]),
+                   "labels": torch.tensor([1, 1, 1, 2])}}
+        key = video_score.keyed(d, categories, ["person", "car"])
+        self.assertEqual(key["f"]["labels"].tolist(), [1, 1])  # bicycle dropped, person at 0.3 below the cut
+        below = video_score.keyed(d, categories, ["person", "car"], lo=0.05, hi=0.5)
+        self.assertEqual(below["f"]["scores"].tolist(), [0.30000001192092896])
+
+    def test_greedy_matching_serves_every_threshold(self):
+        gt = {"boxes": boxes_at(0, 20), "labels": torch.tensor([1, 1])}
+        pred = {"boxes": boxes_at(20, 0, 100, 1), "scores": torch.tensor([0.9, 0.6, 0.8, 0.3]),
+                "labels": torch.tensor([1, 1, 1, 1])}
+        scores, hit, taken_by, unmatched = video_score.greedy(pred, gt, 1)
+        self.assertEqual(scores.tolist(), [0.8999999761581421, 0.800000011920929, 0.6000000238418579,
+                                           0.30000001192092896])
+        self.assertEqual(hit.tolist(), [True, False, True, False])  # x=100 hits nothing; x=1 finds x=0 taken
+        self.assertEqual(taken_by.round(2).tolist(), [0.6, 0.9])
+        self.assertEqual(len(unmatched), 2)
+
+    def test_operating_point_splits_recall_by_height_and_teacher_score(self):
+        # Labels: a small borderline one (missed) and two tall confident ones (found). Predictions: the two
+        # tall ones at 0.9 and 0.7, and between them a false positive at 0.8 where the teacher saw 0.4.
+        key = {"f": {"boxes": torch.cat([boxes_at(0, h=20), boxes_at(20, 40, h=100)]),
+                     "scores": torch.tensor([0.55, 0.97, 0.97]), "labels": torch.tensor([1, 1, 1])}}
+        below = {"f": {"boxes": boxes_at(200), "scores": torch.tensor([0.4]), "labels": torch.tensor([1])}}
+        preds = {"f": {"boxes": torch.cat([boxes_at(20, h=100), boxes_at(200), boxes_at(40, h=100)]),
+                       "scores": torch.tensor([0.9, 0.8, 0.7]), "labels": torch.tensor([1, 1, 1])}}
+        op = video_score.operating_point(preds, key, below, 1)
+        # Best F1 keeps all three predictions: 2 hits of 3 labels beats 1 hit with or without the false one.
+        self.assertLessEqual(op["threshold"], 0.7)
+        self.assertAlmostEqual(op["recall"], 2 / 3)
+        self.assertAlmostEqual(op["precision"], 2 / 3)
+        self.assertEqual(op["recall_by_height"]["0-32"], {"labels": 1, "recall": 0.0})
+        self.assertEqual(op["recall_by_height"]["64-128"], {"labels": 2, "recall": 1.0})
+        self.assertEqual(op["recall_by_teacher_score"]["0.5-0.6"]["recall"], 0.0)
+        self.assertEqual(op["recall_by_teacher_score"]["0.95-inf"]["recall"], 1.0)
+        self.assertEqual(op["false_positives"], 1)
+        self.assertEqual(op["fp_teacher_saw_below_threshold"], 1.0)
+
+    def test_metrics_report_ap_per_class(self):
+        from detector_distillation.metrics import evaluate
+
+        gts = {"f": {"boxes": boxes_at(0, 20), "labels": torch.tensor([1, 2])}}
+        preds = {"f": {"boxes": boxes_at(0, 20), "scores": torch.tensor([0.9, 0.8]), "labels": torch.tensor([1, 1])}}
+        m = evaluate(preds, gts, num_classes=3)
+        self.assertEqual(m["ap"][0], 1.0)  # class 1 found exactly at every IoU
+        self.assertEqual(m["ap"][1], 0.0)  # class 2 never predicted
+        self.assertTrue(m["ap"][2] != m["ap"][2])  # class 3 has no labels: NaN
 
 
 if __name__ == "__main__":

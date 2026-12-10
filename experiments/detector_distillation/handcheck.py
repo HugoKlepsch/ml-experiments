@@ -55,13 +55,13 @@ def pick(records, per_video=PER_VIDEO) -> list[dict]:
     return out
 
 
-def prepare(out=HANDCHECK, per_video=PER_VIDEO, threshold=PREFILL_THRESHOLD, variant="s1",
+def prepare(out=HANDCHECK, per_video=PER_VIDEO, threshold=PREFILL_THRESHOLD, variant="s1", top=None,
             data=video.DATA) -> Path:
     from PIL import Image
 
-    from detector_distillation.video_label import coco_categories, load_dets, to_targets
+    from detector_distillation.video_label import NUM_CLASSES, coco_categories, dataset_dir, load_dets, to_targets
 
-    summary = json.loads((Path(data) / "yolo" / "classes.json").read_text())
+    summary = json.loads((dataset_dir(top or NUM_CLASSES, data) / "classes.json").read_text())
     classes = summary["classes"]
     chosen = pick(video.load_split("test", data), per_video)
     dets = load_dets(variant, data)

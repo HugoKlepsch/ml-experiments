@@ -3,8 +3,10 @@
 The teacher is the same COCO-trained Faster R-CNN v2 as on VOC, but here it
 keeps all of its COCO classes: nothing maps them onto a fixed list, and which
 classes the student learns is decided afterwards, from what the teacher
-actually saw. On these videos that is the five classes it detects most often
-in the training frames (`top_classes`).
+actually saw: the k classes it detects most often in the training frames
+(`top_classes`). The first students learned the top five; handbag, truck and
+traffic light had too few distinct examples to learn, so later ones learn the
+top two, person and car.
 
 Why this teacher and not a newer YOLO: on ten Times Square frames, Faster
 R-CNN found 629 people at score >= 0.5, YOLO26x 67 at its native 1280 and 300
@@ -20,7 +22,8 @@ a 1280x720 frame is seen at 1333x750 by default) and `--hflip` adds a mirrored
 pass merged by NMS; both are for comparing teachers on the hand-checked frames.
 
     python -m detector_distillation.video_label                 label every frame (~20 min on a 2080)
-    python -m detector_distillation.video_label --dataset       then write the YOLO dataset of the top 5 classes
+    python -m detector_distillation.video_label --dataset       then write the YOLO dataset of the top 2 classes
+    python -m detector_distillation.video_label --dataset --top 5    the first students' five classes
 """
 
 from __future__ import annotations
@@ -38,11 +41,16 @@ from detector_distillation import video
 
 TEACHER = "fasterrcnn_resnet50_fpn_v2"
 THRESHOLD = 0.5  # teacher score at or above which a detection becomes a training label
-NUM_CLASSES = 5
+NUM_CLASSES = 2  # the first students learned 5
 
 
 def variant_name(scale=1.0, hflip=False) -> str:
     return f"s{scale:g}" + ("-flip" if hflip else "")
+
+
+def dataset_dir(k=NUM_CLASSES, data=video.DATA) -> Path:
+    """Where the YOLO dataset of the top k classes lives: one per class count, so runs on each stay reproducible."""
+    return Path(data) / f"yolo-top{k}"
 
 
 def cache_path(name, variant="s1", data=video.DATA) -> Path:
@@ -170,7 +178,7 @@ def write_dataset(out=None, variant="s1", threshold=THRESHOLD, k=NUM_CLASSES, da
     classes = [name for name, _ in ranked]
     targets = to_targets(dets, categories, classes, threshold)
 
-    out = Path(out) if out else Path(data) / "yolo"
+    out = Path(out) if out else dataset_dir(k, data)
     counts = {s: Counter() for s in video.SPLITS}
     for split in video.SPLITS:
         for sub in ("images", "labels"):
@@ -212,6 +220,7 @@ def main(argv=None):
     parser.add_argument("--force", action="store_true", help="relabel even if cached")
     parser.add_argument("--dataset", action="store_true", help="write the YOLO dataset from the cache")
     parser.add_argument("--threshold", type=float, default=THRESHOLD)
+    parser.add_argument("--top", type=int, default=NUM_CLASSES, help="how many of the teacher's classes to keep")
     parser.add_argument("--data", default=str(video.DATA))
     args = parser.parse_args(argv)
 
@@ -235,14 +244,14 @@ def main(argv=None):
         print(f"{name}: {len(dets)} frames in {(time.time() - start) / 60:.1f} min -> {path}", flush=True)
 
     if args.dataset:
-        summary = write_dataset(variant=variant, threshold=args.threshold, data=args.data)
-        print(f"top {NUM_CLASSES} classes in the training frames at score >= {args.threshold}:")
+        summary = write_dataset(variant=variant, threshold=args.threshold, k=args.top, data=args.data)
+        print(f"top {args.top} classes in the training frames at score >= {args.threshold}:")
         for name, n in summary["train_ranking"]:
             print(f"  {name:16s} {n:7d}")
         for split in video.SPLITS:
             print(f"{split:5s}: {summary['frames'][split]:5d} frames, "
                   + ", ".join(f"{summary['boxes'][split].get(c, 0)} {c}" for c in summary["classes"]))
-        print(f"-> {Path(args.data) / 'yolo' / 'data.yaml'}")
+        print(f"-> {dataset_dir(args.top, args.data) / 'data.yaml'}")
 
 
 if __name__ == "__main__":

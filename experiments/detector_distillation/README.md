@@ -265,12 +265,14 @@ The five classes the teacher detects most in the training frames at score
 | traffic light |       7,400 |       1.0 |      1,292 |
 
 Bus was sixth. This is a people detector with a few side classes: nine boxes in
-ten are people.
+ten are people. The second round keeps only the top two, person and car (see
+[Round 2](#round-2-a-stride-4-grid-two-classes)).
 
 ### The students
 
-Ultralytics YOLO26s, 10.0M parameters with a five-class head, trained at 1280
-so frames go in at full resolution (padded to 1280×736 at inference), twice:
+The first round trained Ultralytics YOLO26s, 10.0M parameters with a
+five-class head, at 1280 so frames go in at full resolution (padded to
+1280×736 at inference), twice:
 
 - **scratch**: random weights, so the student owes nothing to human labels
   except what reached it through the teacher
@@ -284,7 +286,8 @@ scale augmentation, the MuSGD optimizer at lr 0.01 (its automatic choice), and
 epoch is 1,880 steps and takes about 5 minutes with validation, so a run takes
 about 13 hours. Each is a single seed. On VOC, seeds differed by 0.001–0.002
 mAP50; nothing yet says how much these runs vary, so small gaps between them
-mean little.
+mean little. The second round's two students are described with
+[its results](#round-2-a-stride-4-grid-two-classes).
 
 ### Judging without labels
 
@@ -294,6 +297,16 @@ often it is right. A perfect copy scores 1.0, mistakes and all. A student that
 is right where the teacher is wrong loses points for it, and that is most
 likely for the COCO-pretrained one, which knows these classes from human
 labels too.
+
+Agreement also has a ceiling well below 1.0. Run on mirror-image test frames,
+the teacher agrees with its own labels at only 0.888 mAP50 on person and car
+(0.808 over the first round's five classes): boxes near the 0.5 cut-off come
+and go when the frame is flipped. Labels the teacher scored 0.5–0.6, a fifth
+of all people, are found only about half the time by every model, the
+mirrored teacher included. That mirrored run is the yardstick in
+[Results](#results). Beyond AP, `video_score` breaks each model's recall down
+by box height and by the teacher's score for each label, at the model's own
+best-F1 threshold.
 
 Measuring correctness needs human labels on some test frames. The tools for
 that are here but went unused, because checking 30 frames meant reviewing
@@ -318,11 +331,19 @@ variants on mAP50.
 
 ```bash
 python -m detector_distillation.video --download --extract   # three videos (~2.3 GB), 10,022 frames
-python -m detector_distillation.video_label --dataset         # ~14 min on an RTX 2080, then the YOLO dataset
-python -m detector_distillation.video_train --init scratch    # ~13 h on an RTX 2080
-python -m detector_distillation.video_train --init coco       # ~13 h
-python -m detector_distillation.video_score                   # ~1 min: students vs the teacher's labels, and speeds
+python -m detector_distillation.video_label --dataset         # ~14 min on an RTX 2080, then the person+car dataset
+python -m detector_distillation.video_train                   # YOLO26s from random weights, ~7 h on an RTX 2080
+python -m detector_distillation.video_train --model yolo26s-p2   # with a stride-4 grid, ~11 h
+python -m detector_distillation.video_score                   # a few minutes: every student vs the teacher's labels, and speeds
 python -m detector_distillation.handcheck --prepare           # optional: 30 test frames to correct by hand
+```
+
+The first round's students learned five classes, for 150 epochs at batch 4:
+
+```bash
+python -m detector_distillation.video_label --dataset --top 5
+python -m detector_distillation.video_train --top 5 --epochs 150 --batch 4 --init scratch   # ~13 h
+python -m detector_distillation.video_train --top 5 --epochs 150 --batch 4 --init coco      # ~13 h
 ```
 
 To hand-check, copy `data/video/handcheck/` to the machine you label on, open
@@ -336,6 +357,8 @@ on those frames.
 On the 1,915 test frames, against the teacher's labels at score ≥ 0.5 (VOC
 matching rules, up to 300 detections per frame). Speed is per frame on the RTX
 2080 at batch 1 in fp16, forward pass only, with the frame already decoded.
+
+#### Round 1: five classes
 
 | model                       | starts from | mAP50 | mAP50:95 | ms/frame |
 |-----------------------------|-------------|------:|---------:|---------:|
@@ -372,6 +395,83 @@ AP50 per class, with how many teacher boxes each class had to learn from:
   13 hours and 9 of the COCO run's.
   Three videos give less to learn from than 7,517 frames suggests, and more
   footage would now help more than more epochs.
+
+#### Round 2: a stride-4 grid, two classes
+
+Against the mirrored-teacher ceiling, the first round fell furthest short in
+two places: people under 32 px tall (15% of person labels), where the
+students' recall was 0.59 against the teacher's 0.67, and the rare classes.
+YOLO26s's finest grid has stride 8, so a person 20 px tall spans under three
+cells, where Faster R-CNN looks at stride 4. Round 2 trained two more students
+from random weights, on person and car only:
+
+- **YOLO26s**, as before
+- **YOLO26s-p2**, Ultralytics' variant with an extra stride-4 output (its
+  `yolo26-p2.yaml`) and four times as many grid cells, aimed at small objects
+
+Both trained for 75 epochs, since round 1 peaked by epoch 72. Both ran at
+batch 2, because the P2 model runs out of memory at batch 4 at 1280 on the
+2080, and running both at 2 keeps them comparable. Val mAP50:95 peaked at
+epoch 65 for both and held level after, with no sign of overfitting. The plain run took 6.7 hours,
+the P2 run 11.2.
+
+Every run is compared on the classes all of them share, person and car,
+scored class by class, so a class's AP does not depend on what else a model
+learned. Person recall is at each model's best-F1 threshold.
+
+| model                       | classes | starts from | person+car mAP50 | mAP50:95 | person AP50 | person recall <32 px | ms/frame |
+|-----------------------------|--------:|-------------|-----------------:|---------:|------------:|---------------------:|---------:|
+| teacher, mirrored frames    |      80 | COCO        |            0.888 |    0.676 |       0.854 |                0.666 |     43.9 |
+| YOLO26s, round 1            |       5 | COCO        |            0.869 |    0.659 |       0.848 |                0.590 |      5.8 |
+| YOLO26s, round 1            |       5 | random      |            0.851 |    0.632 |       0.825 |                0.585 |      5.8 |
+| YOLO26s-p2, round 2         |       2 | random      |            0.854 |    0.631 |       0.829 |                0.564 |      8.0 |
+| YOLO26s, round 2            |       2 | random      |            0.850 |    0.628 |       0.823 |                0.593 |      5.8 |
+
+Person recall by the label's height, with the precision and score threshold
+each model's best-F1 point lands on:
+
+| model                       | 0–32 px | 32–64 | 64–128 | 128+  | precision | threshold |
+|-----------------------------|--------:|------:|-------:|------:|----------:|----------:|
+| person labels               |  12,291 | 45,852 | 19,461 | 6,078 |          |           |
+| teacher, mirrored frames    |   0.666 | 0.791 |  0.871 | 0.941 |     0.801 |      0.50 |
+| COCO start, 5 classes       |   0.590 | 0.775 |  0.834 | 0.904 |     0.767 |      0.30 |
+| random start, 5 classes     |   0.585 | 0.766 |  0.804 | 0.879 |     0.744 |      0.30 |
+| P2, random start, 2 classes |   0.564 | 0.753 |  0.793 | 0.869 |     0.761 |      0.30 |
+| random start, 2 classes     |   0.593 | 0.777 |  0.813 | 0.883 |     0.729 |      0.25 |
+
+Person AP50 per video:
+
+| model                       | timessquare | nycnight | chicagojazz |
+|-----------------------------|------------:|---------:|------------:|
+| teacher, mirrored frames    |       0.828 |    0.943 |       0.919 |
+| COCO start, 5 classes       |       0.838 |    0.904 |       0.854 |
+| random start, 5 classes     |       0.819 |    0.881 |       0.802 |
+| P2, random start, 2 classes |       0.824 |    0.880 |       0.811 |
+| random start, 2 classes     |       0.818 |    0.874 |       0.801 |
+
+- **The stride-4 grid did not find more small people.** It edges the plain
+  student overall (person AP50 0.829 against 0.823, person+car mAP50 0.854
+  against 0.850), gaps a single seed cannot vouch for. Under 32 px its recall
+  is lower, 0.564 against 0.593. Part of that is where its best-F1 point
+  lands: at higher precision (0.761 against 0.729), so it trades some recall
+  for fewer false alarms in every size band, not only the smallest. A
+  threshold-free AP for small people alone would settle how much; this scoring
+  has none. Either way, the gain on small people it was meant for did not
+  show. It is also 38% slower per frame (8.0 ms against 5.8) and took 1.7
+  times as long to train.
+- **Dropping the rare classes changed nothing on person and car.** The
+  two-class student scores 0.850, the five-class one 0.851. Learning handbags
+  and traffic lights cost the people detector nothing, and dropping them gave
+  nothing back. The two runs also differ in epochs (75 against 150) and batch
+  (2 against 4), but the five-class run had peaked by epoch 72.
+- **Pretraining is still the biggest lever.** The COCO-started student leads
+  every student from random weights on every AP here, by the most on the walks
+  (chicagojazz 0.854 against 0.811 at best).
+- **What is left is in the walks.** On Times Square every student is within
+  0.01 of the mirrored teacher, and the COCO one beats it. On the walks they
+  trail it by 0.04–0.12. Times Square's test views were seen in training; the
+  walks' test streets were not. More footage is likelier to close that than a
+  finer grid.
 
 These are agreement scores, so [the caveat above](#judging-without-labels)
 applies. Each run is one seed.

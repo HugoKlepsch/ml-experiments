@@ -169,6 +169,8 @@ def evaluate(preds, gts, *, num_classes=20, iou_thresholds=IOU_THRESHOLDS, max_d
         "map50": float(np.nanmean(ap[:, i50])),
         "map": float(np.nanmean(ap)),
         "ap50": [float(x) for x in ap[:, i50]],
+        # Per class, averaged over the IoU thresholds; NaN for a class with no ground truth (its whole row is NaN).
+        "ap": [float(x) for x in ap.mean(axis=1)],
         "images": len(gts),
         "objects": int(n_pos.sum()),
     }
