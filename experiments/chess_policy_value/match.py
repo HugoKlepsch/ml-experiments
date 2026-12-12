@@ -9,18 +9,23 @@ opening (the position after four moves of a held-out game) is played twice, once
 with each colour, and the same openings are used for every checkpoint so that
 checkpoints are compared on equal terms.
 
-Results are appended to matches.jsonl next to the model, with a rating
-estimate: the rating that best explains the scores against all levels at once
-(the maximum-likelihood fit of the Elo formula).
+Results are appended to matches.jsonl next to the model (or the file --log
+names), with a rating estimate: the rating that best explains the scores
+against all levels at once (the maximum-likelihood fit of the Elo formula).
+With --pgn every game is saved too, in a file of the same name ending in .pgn.
 
 Read that number as a yardstick for comparing checkpoints, not as a Lichess
 rating: Stockfish calibrates its UCI_Elo levels against an engine rating list,
 at a longer time control than these games use.
 
---watch scores every model-*.pt in a run directory that isn't in matches.jsonl
-yet, waits for train.py to write more, and stops once the run's done.json exists
-and everything has been played. The games run on the CPU, so they can go on
-alongside training without slowing the GPU.
+--watch scores every model-*.pt in a run directory that isn't in the log yet,
+waits for train.py to write more, and stops once the run's done.json exists and
+everything has been played. The games run on the CPU, so they can go on
+alongside training without slowing the GPU. On a finished run, --watch with a
+new --log re-scores every checkpoint, for instance against other --elos:
+
+    python -m chess_policy_value.match --watch runs/2026-11-10x128 --openings data/2026-11 \\
+        --elos 1320 1500 1700 1900 --log matches-ladder.jsonl --pgn
 """
 
 import argparse
@@ -34,6 +39,7 @@ from pathlib import Path
 
 import chess
 import chess.engine
+import chess.pgn
 import numpy as np
 import torch
 
@@ -95,7 +101,7 @@ class PolicyPlayer:
 
 
 def play_game(choose_network, choose_engine, start_fen: str, network_white: bool, max_plies: int = 400):
-    """Play one game; return (score for the network, plies played, how it ended)."""
+    """Play one game; return (score for the network, the final board, how it ended)."""
     board = chess.Board(start_fen)
     for _ in range(max_plies):
         if board.is_game_over(claim_draw=True):
@@ -104,11 +110,27 @@ def play_game(choose_network, choose_engine, start_fen: str, network_white: bool
         board.push(choose_network(board) if network_to_move else choose_engine(board))
     outcome = board.outcome(claim_draw=True)
     if outcome is None:
-        return 0.5, len(board.move_stack), "move limit"
+        return 0.5, board, "move limit"
     ending = outcome.termination.name.lower()
     if outcome.winner is None:
-        return 0.5, len(board.move_stack), ending
-    return float(outcome.winner == network_white), len(board.move_stack), ending
+        return 0.5, board, ending
+    return float(outcome.winner == network_white), board, ending
+
+
+def game_record(model_name: str, elo: int, start_fen: str, network_white: bool, score: float,
+                moves: list[str], ending: str) -> str:
+    """One played game as PGN text."""
+    board = chess.Board(start_fen)
+    for move in moves:
+        board.push_uci(move)
+    game = chess.pgn.Game.from_board(board)
+    engine = f"Stockfish UCI_Elo {elo}"
+    game.headers["Event"] = f"{model_name} vs {engine}"
+    game.headers["White"], game.headers["Black"] = (model_name, engine) if network_white else (engine, model_name)
+    white_score = score if network_white else 1 - score
+    game.headers["Result"] = {1.0: "1-0", 0.5: "1/2-1/2", 0.0: "0-1"}[white_score]
+    game.headers["Termination"] = ending
+    return str(game) + "\n\n"
 
 
 def sample_openings(data_dirs, count: int, ply: int = 8, seed: int = 0) -> list[str]:
@@ -145,8 +167,8 @@ def _play_task(task):
     with chess.engine.SimpleEngine.popen_uci(stockfish) as engine:
         engine.configure({"Threads": 1, "Hash": 16, "UCI_LimitStrength": True, "UCI_Elo": elo})
         limit = chess.engine.Limit(time=movetime)
-        score, plies, ending = play_game(_player.choose, lambda b: engine.play(b, limit).move, fen, network_white)
-    return elo, network_white, score, plies, ending
+        score, board, ending = play_game(_player.choose, lambda b: engine.play(b, limit).move, fen, network_white)
+    return elo, fen, network_white, score, [m.uci() for m in board.move_stack], ending
 
 
 def elo_range(stockfish: str) -> tuple[int, int]:
@@ -155,22 +177,30 @@ def elo_range(stockfish: str) -> tuple[int, int]:
         return option.min, option.max
 
 
-def run_matches(model_path: Path, openings: list[str], elos, stockfish: str, movetime: float, workers: int) -> dict:
+def run_matches(model_path: Path, openings: list[str], elos, stockfish: str, movetime: float, workers: int,
+                pgn: Path | None = None) -> dict:
+    """Play every opening with both colours at every level; with `pgn`, append the games there."""
     start = time.monotonic()
     tasks = [(elo, fen, white, movetime, stockfish) for elo in elos for fen in openings for white in (True, False)]
     per_level = {elo: {"games": 0, "wins": 0, "draws": 0, "losses": 0, "score": 0.0} for elo in elos}
     endings: dict[str, int] = {}
     plies = []
     games = []
+    records = []
     with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(str(model_path),)) as pool:
-        for elo, _, score, n, ending in pool.map(_play_task, tasks, chunksize=1):
+        for elo, fen, white, score, moves, ending in pool.map(_play_task, tasks, chunksize=1):
             level = per_level[elo]
             level["games"] += 1
             level["score"] += score
             level["wins" if score == 1 else "draws" if score == 0.5 else "losses"] += 1
             endings[ending] = endings.get(ending, 0) + 1
-            plies.append(n)
+            plies.append(len(moves))
             games.append((elo, score))
+            if pgn:
+                records.append(game_record(model_path.name, elo, fen, white, score, moves, ending))
+    if pgn:
+        with open(pgn, "a") as f:
+            f.writelines(records)
     rating, stderr = fit_rating(games)
     _, checkpoint = load_model(model_path, "cpu")
     return {
@@ -197,6 +227,8 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 4))
     p.add_argument("--stockfish", default=shutil.which("stockfish") or "stockfish")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--log", default="matches.jsonl", help="results file, in the model's or run's directory")
+    p.add_argument("--pgn", action="store_true", help="also save every game, next to the log with a .pgn suffix")
     args = p.parse_args()
     if (args.model is None) == (args.watch is None):
         p.error("give either a model file or --watch <run directory>")
@@ -204,22 +236,23 @@ def main() -> None:
     low, high = elo_range(args.stockfish)
     elos = [min(max(e, low), high) for e in args.elos]
     openings = sample_openings(args.openings, args.games // 2, seed=args.seed)
+    log = (args.watch or args.model.parent) / args.log
+    pgn = log.with_suffix(".pgn") if args.pgn else None
 
     if args.model:
-        result = run_matches(args.model, openings, elos, args.stockfish, args.movetime, args.workers)
-        with open(args.model.parent / "matches.jsonl", "a") as f:
+        result = run_matches(args.model, openings, elos, args.stockfish, args.movetime, args.workers, pgn)
+        with open(log, "a") as f:
             f.write(json.dumps(result) + "\n")
         print(json.dumps(result, indent=2))
         return
 
-    log = args.watch / "matches.jsonl"
     while True:
         played = set()
         if log.exists():
             played = {json.loads(line)["model"] for line in log.read_text().splitlines() if line.strip()}
         todo = [m for m in sorted(args.watch.glob("model-*.pt")) if m.name not in played]
         if todo:
-            result = run_matches(todo[0], openings, elos, args.stockfish, args.movetime, args.workers)
+            result = run_matches(todo[0], openings, elos, args.stockfish, args.movetime, args.workers, pgn)
             with open(log, "a") as f:
                 f.write(json.dumps(result) + "\n")
             print(f"{result['model']}: rating {result['rating']} ± {result['rating_95']}"

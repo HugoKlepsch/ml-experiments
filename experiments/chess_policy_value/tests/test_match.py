@@ -1,3 +1,4 @@
+import io
 import math
 import shutil
 import tempfile
@@ -5,8 +6,9 @@ import unittest
 from pathlib import Path
 
 import chess
+import chess.pgn
 
-from chess_policy_value.match import PolicyPlayer, fit_rating, play_game, run_matches, sample_openings
+from chess_policy_value.match import PolicyPlayer, fit_rating, game_record, play_game, run_matches, sample_openings
 from chess_policy_value.model import ChessNet, save_model
 from chess_policy_value.preprocess import preprocess
 from chess_policy_value.tests.test_preprocess import GOOD_MOVES, game
@@ -39,8 +41,8 @@ def scripted(moves):
 
 class GameTest(unittest.TestCase):
     def test_network_loses_fools_mate(self):
-        score, plies, ending = play_game(scripted(["f3", "g4"]), scripted(["e5", "Qh4#"]), chess.STARTING_FEN, True)
-        self.assertEqual((score, plies, ending), (0.0, 4, "checkmate"))
+        score, board, ending = play_game(scripted(["f3", "g4"]), scripted(["e5", "Qh4#"]), chess.STARTING_FEN, True)
+        self.assertEqual((score, len(board.move_stack), ending), (0.0, 4, "checkmate"))
 
     def test_network_wins_as_black(self):
         score, _, _ = play_game(scripted(["e5", "Qh4#"]), scripted(["f3", "g4"]), chess.STARTING_FEN, False)
@@ -48,8 +50,26 @@ class GameTest(unittest.TestCase):
 
     def test_move_limit_is_a_draw(self):
         shuffle = lambda board: next(m for m in board.legal_moves if board.piece_type_at(m.from_square) == chess.KNIGHT)
-        score, plies, ending = play_game(shuffle, shuffle, chess.STARTING_FEN, True, max_plies=6)
-        self.assertEqual((score, plies, ending), (0.5, 6, "move limit"))
+        score, board, ending = play_game(shuffle, shuffle, chess.STARTING_FEN, True, max_plies=6)
+        self.assertEqual((score, len(board.move_stack), ending), (0.5, 6, "move limit"))
+
+    def test_record_reads_back_as_the_game(self):
+        start = chess.Board()
+        start.push_san("f3")  # games start from an opening position, not the initial one
+        score, board, ending = play_game(scripted(["e5", "Qh4#"]), scripted(["g4"]), start.fen(), False)
+        moves = [m.uci() for m in board.move_stack]
+        game = chess.pgn.read_game(io.StringIO(game_record("model-1.pt", 1500, start.fen(), False, score, moves, ending)))
+        self.assertEqual(game.headers["White"], "Stockfish UCI_Elo 1500")
+        self.assertEqual(game.headers["Black"], "model-1.pt")
+        self.assertEqual(game.headers["Result"], "0-1")
+        self.assertEqual(game.headers["Termination"], "checkmate")
+        self.assertEqual(game.headers["FEN"], start.fen())
+        self.assertEqual([m.uci() for m in game.mainline_moves()], moves)
+
+    def test_record_of_a_draw_with_the_network_white(self):
+        record = game_record("m.pt", 1320, chess.STARTING_FEN, True, 0.5, ["g1f3"], "threefold_repetition")
+        game = chess.pgn.read_game(io.StringIO(record))
+        self.assertEqual((game.headers["White"], game.headers["Result"]), ("m.pt", "1/2-1/2"))
 
     def test_untrained_network_plays_legal_moves(self):
         player = PolicyPlayer(ChessNet(blocks=1, channels=8).eval())
@@ -70,9 +90,15 @@ class StockfishTest(unittest.TestCase):
         try:
             save_model(ChessNet(blocks=1, channels=8).eval(), tmp / "model-00000.0M.pt", positions=0)
             result = run_matches(tmp / "model-00000.0M.pt", [chess.STARTING_FEN], [1320, 1600],
-                                 shutil.which("stockfish"), movetime=0.01, workers=2)
+                                 shutil.which("stockfish"), movetime=0.01, workers=2, pgn=tmp / "games.pgn")
             self.assertEqual(sum(level["games"] for level in result["levels"].values()), 4)
             self.assertEqual(result["positions"], 0)
+            with open(tmp / "games.pgn") as f:
+                games = list(iter(lambda: chess.pgn.read_game(f), None))
+            self.assertEqual(len(games), 4)
+            mean_plies = sum(len(list(g.mainline_moves())) for g in games) / 4
+            self.assertAlmostEqual(mean_plies, result["mean_plies"], delta=0.05)
+            self.assertTrue(all(g.headers["Result"] in ("1-0", "0-1", "1/2-1/2") for g in games))
         finally:
             shutil.rmtree(tmp)
 
