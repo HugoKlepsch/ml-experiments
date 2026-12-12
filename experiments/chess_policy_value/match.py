@@ -1,0 +1,234 @@
+"""Play the network against Stockfish at fixed strengths and estimate its rating.
+
+    python -m chess_policy_value.match runs/nov-10x128/model-000100M.pt --openings data/2026-11
+    python -m chess_policy_value.match --watch runs/nov-10x128 --openings data/2026-11
+
+The network plays its policy head's most likely legal move, with no search at
+all. Stockfish plays with UCI_LimitStrength at each of the --elos levels. Every
+opening (the position after four moves of a held-out game) is played twice, once
+with each colour, and the same openings are used for every checkpoint so that
+checkpoints are compared on equal terms.
+
+Results are appended to matches.jsonl next to the model, with a rating
+estimate: the rating that best explains the scores against all levels at once
+(the maximum-likelihood fit of the Elo formula).
+
+Read that number as a yardstick for comparing checkpoints, not as a Lichess
+rating: Stockfish calibrates its UCI_Elo levels against an engine rating list,
+at a longer time control than these games use.
+
+--watch scores every model-*.pt in a run directory that isn't in matches.jsonl
+yet, waits for train.py to write more, and stops once the run's done.json exists
+and everything has been played. The games run on the CPU, so they can go on
+alongside training without slowing the GPU.
+"""
+
+import argparse
+import json
+import math
+import os
+import shutil
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import chess
+import chess.engine
+import numpy as np
+import torch
+
+from .data import load_shards, shard_paths
+from .encoding import decode_board, encode_board, legal_move_indices
+from .model import load_model
+
+DEFAULT_ELOS = (1400, 1800, 2200, 2600)
+
+
+def expected_score(rating: float, opponent: float) -> float:
+    return 1.0 / (1.0 + 10 ** ((opponent - rating) / 400))
+
+
+def fit_rating(games: list[tuple[float, float]]) -> tuple[float, float]:
+    """Maximum-likelihood rating from (opponent rating, score) pairs, and its standard error.
+
+    The likelihood is highest where the expected total score equals the actual
+    total, and the expected total only rises with the rating, so a bisection finds
+    it. A clean sweep or a whitewash has no finite answer; then the result is
+    pinned 800 points beyond the strongest or weakest opponent.
+    """
+    opponents = [g[0] for g in games]
+    total = sum(g[1] for g in games)
+    lo, hi = min(opponents) - 800, max(opponents) + 800
+    if total <= 0:
+        return lo, float("inf")
+    if total >= len(games):
+        return hi, float("inf")
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if sum(expected_score(mid, o) for o in opponents) < total:
+            lo = mid
+        else:
+            hi = mid
+    rating = (lo + hi) / 2
+    information = (math.log(10) / 400) ** 2 * sum(
+        expected_score(rating, o) * (1 - expected_score(rating, o)) for o in opponents
+    )
+    return rating, 1 / math.sqrt(information)
+
+
+class PolicyPlayer:
+    """Plays the policy head's most likely legal move."""
+
+    def __init__(self, model):
+        self.model = model
+
+    @torch.no_grad()
+    def choose(self, board: chess.Board) -> chess.Move:
+        squares, meta, rule50 = encode_board(board)
+        policy_logits, _ = self.model(
+            torch.from_numpy(squares)[None],
+            torch.tensor([meta], dtype=torch.uint8),
+            torch.tensor([rule50], dtype=torch.uint8),
+        )
+        indices, moves = legal_move_indices(board)
+        return moves[int(torch.argmax(policy_logits[0, torch.from_numpy(indices)]))]
+
+
+def play_game(choose_network, choose_engine, start_fen: str, network_white: bool, max_plies: int = 400):
+    """Play one game; return (score for the network, plies played, how it ended)."""
+    board = chess.Board(start_fen)
+    for _ in range(max_plies):
+        if board.is_game_over(claim_draw=True):
+            break
+        network_to_move = (board.turn == chess.WHITE) == network_white
+        board.push(choose_network(board) if network_to_move else choose_engine(board))
+    outcome = board.outcome(claim_draw=True)
+    if outcome is None:
+        return 0.5, len(board.move_stack), "move limit"
+    ending = outcome.termination.name.lower()
+    if outcome.winner is None:
+        return 0.5, len(board.move_stack), ending
+    return float(outcome.winner == network_white), len(board.move_stack), ending
+
+
+def sample_openings(data_dirs, count: int, ply: int = 8, seed: int = 0) -> list[str]:
+    """`count` distinct positions after `ply` half-moves of held-out games, as FENs."""
+    test = load_shards(shard_paths(data_dirs, "test"))
+    rows = np.flatnonzero(test["ply"] == ply)
+    fens = sorted({
+        decode_board(test["squares"][i], int(test["meta"][i]), int(test["rule50"][i]), ply).fen() for i in rows
+    })
+    if len(fens) < count:
+        raise SystemExit(f"only {len(fens)} distinct openings in the test games; ask for fewer")
+    rng = np.random.default_rng(seed)
+    return [fens[i] for i in sorted(rng.choice(len(fens), count, replace=False))]
+
+
+# One network per worker process, loaded once.
+_player = None
+
+
+def _start_worker(model_path: str) -> None:
+    global _player
+    torch.set_num_threads(1)
+    model, _ = load_model(model_path, "cpu")
+    _player = PolicyPlayer(model)
+
+
+def _play_task(task):
+    elo, fen, network_white, movetime, stockfish = task
+    # A fresh Stockfish per game, closed when the game ends. Starting one takes a
+    # fraction of a second. Keeping one open for the worker's lifetime doesn't
+    # work: python-chess talks to it from a non-daemon thread, and a worker
+    # process waits for that thread before running any atexit cleanup, so it
+    # would never exit and the pool would hang on shutdown.
+    with chess.engine.SimpleEngine.popen_uci(stockfish) as engine:
+        engine.configure({"Threads": 1, "Hash": 16, "UCI_LimitStrength": True, "UCI_Elo": elo})
+        limit = chess.engine.Limit(time=movetime)
+        score, plies, ending = play_game(_player.choose, lambda b: engine.play(b, limit).move, fen, network_white)
+    return elo, network_white, score, plies, ending
+
+
+def elo_range(stockfish: str) -> tuple[int, int]:
+    with chess.engine.SimpleEngine.popen_uci(stockfish) as engine:
+        option = engine.options["UCI_Elo"]
+        return option.min, option.max
+
+
+def run_matches(model_path: Path, openings: list[str], elos, stockfish: str, movetime: float, workers: int) -> dict:
+    start = time.monotonic()
+    tasks = [(elo, fen, white, movetime, stockfish) for elo in elos for fen in openings for white in (True, False)]
+    per_level = {elo: {"games": 0, "wins": 0, "draws": 0, "losses": 0, "score": 0.0} for elo in elos}
+    endings: dict[str, int] = {}
+    plies = []
+    games = []
+    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(str(model_path),)) as pool:
+        for elo, _, score, n, ending in pool.map(_play_task, tasks, chunksize=1):
+            level = per_level[elo]
+            level["games"] += 1
+            level["score"] += score
+            level["wins" if score == 1 else "draws" if score == 0.5 else "losses"] += 1
+            endings[ending] = endings.get(ending, 0) + 1
+            plies.append(n)
+            games.append((elo, score))
+    rating, stderr = fit_rating(games)
+    _, checkpoint = load_model(model_path, "cpu")
+    return {
+        "model": model_path.name,
+        "positions": checkpoint.get("positions"),
+        "rating": round(rating),
+        "rating_95": round(1.96 * stderr) if math.isfinite(stderr) else None,
+        "levels": {str(e): {**v, "score": v["score"] / max(v["games"], 1)} for e, v in per_level.items()},
+        "endings": endings,
+        "mean_plies": round(float(np.mean(plies)), 1),
+        "movetime": movetime,
+        "seconds": round(time.monotonic() - start, 1),
+    }
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("model", nargs="?", type=Path, help="a model-*.pt to play")
+    p.add_argument("--watch", type=Path, help="a run directory: play each new checkpoint until the run is done")
+    p.add_argument("--openings", type=Path, nargs="+", required=True, help="preprocessed directories with test shards")
+    p.add_argument("--elos", type=int, nargs="+", default=list(DEFAULT_ELOS))
+    p.add_argument("--games", type=int, default=100, help="games per Stockfish level (two per opening)")
+    p.add_argument("--movetime", type=float, default=0.1, help="Stockfish seconds per move")
+    p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 4))
+    p.add_argument("--stockfish", default=shutil.which("stockfish") or "stockfish")
+    p.add_argument("--seed", type=int, default=0)
+    args = p.parse_args()
+    if (args.model is None) == (args.watch is None):
+        p.error("give either a model file or --watch <run directory>")
+
+    low, high = elo_range(args.stockfish)
+    elos = [min(max(e, low), high) for e in args.elos]
+    openings = sample_openings(args.openings, args.games // 2, seed=args.seed)
+
+    if args.model:
+        result = run_matches(args.model, openings, elos, args.stockfish, args.movetime, args.workers)
+        with open(args.model.parent / "matches.jsonl", "a") as f:
+            f.write(json.dumps(result) + "\n")
+        print(json.dumps(result, indent=2))
+        return
+
+    log = args.watch / "matches.jsonl"
+    while True:
+        played = set()
+        if log.exists():
+            played = {json.loads(line)["model"] for line in log.read_text().splitlines() if line.strip()}
+        todo = [m for m in sorted(args.watch.glob("model-*.pt")) if m.name not in played]
+        if todo:
+            result = run_matches(todo[0], openings, elos, args.stockfish, args.movetime, args.workers)
+            with open(log, "a") as f:
+                f.write(json.dumps(result) + "\n")
+            print(f"{result['model']}: rating {result['rating']} ± {result['rating_95']}"
+                  f"  {json.dumps({e: round(v['score'], 3) for e, v in result['levels'].items()})}", flush=True)
+            continue
+        if (args.watch / "done.json").exists():
+            return
+        time.sleep(60)
+
+
+if __name__ == "__main__":
+    main()

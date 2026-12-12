@@ -11,3 +11,4 @@
 
 -r experiments/game_agent_bench/requirements.txt
 -r experiments/detector_distillation/requirements.txt
+-r experiments/chess_policy_value/requirements.txt

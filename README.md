@@ -8,6 +8,7 @@ imports another. They share a virtualenv and nothing else.
 |---------------------------------------------------------------|---------|--------------------------------------------------------------------------------------------------------|
 | [`game_agent_bench`](experiments/game_agent_bench/)           | 2026-08 | Train agents for four games with a GA and a DQN; can you tell honestly whether one beats another?      |
 | [`detector_distillation`](experiments/detector_distillation/) | 2026-12 | Can a small object detector learn from a large one's output instead of human labels, and at what cost? |
+| [`chess_policy_value`](experiments/chess_policy_value/)       | 2026-12 | Can a small network play chess by imitating strong humans, with no search, and where does it break?    |
 
 ## Setup
 
