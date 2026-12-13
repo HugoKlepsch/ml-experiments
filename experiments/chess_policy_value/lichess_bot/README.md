@@ -90,7 +90,7 @@ by IP address or `localhost`; add a host name with `--allow-host <name>`.
 | mode | what it does |
 |---|---|
 | search (default) | A PUCT tree search, as in AlphaZero: the policy head decides which moves to look at, the value head judges the positions reached, mate and draws are scored by the rules. Plays the move it visited most. Spends about 1/30 of the remaining clock plus most of the increment per move, capped by "max seconds"; under 2 s left, it plays the policy move. |
-| policy | One forward pass; plays the policy head's most likely legal move. Instant. This is how `match.py` plays, so its Stockfish-ladder ratings (shown next to each checkpoint) describe this mode. |
+| policy | One forward pass; plays the policy head's most likely legal move. Instant. This is how `match.py` plays, so its Stockfish-ladder ratings (shown next to each checkpoint, from the run's `matches-ladder.jsonl` if it has one, else `matches.jsonl`) describe this mode. |
 
 Search is much the stronger. On 2026-12-12, with `model-00400.0M.pt` on both
 sides, search at one second a move (about 1,100 positions, on one CPU thread of

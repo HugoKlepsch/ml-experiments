@@ -363,7 +363,7 @@ function modelLabel(c) {
   const bits = [];
   if (c.positions_m != null) bits.push(`${c.positions_m >= 1000 ? (c.positions_m / 1000).toFixed(2) + "B" : Math.round(c.positions_m) + "M"} positions`);
   if (c.accuracy != null) bits.push(`${(c.accuracy * 100).toFixed(1)}% move match`);
-  for (const [log, [r, ci]] of Object.entries(c.ratings || {})) bits.push(`${log === "matches" ? "ladder" : log} ${r}${ci ? "±" + ci : ""}`);
+  for (const [log, [r, ci]] of Object.entries(c.ratings || {})) bits.push(`${log} ${r}${ci ? "±" + ci : ""}`);
   return `${c.name}${bits.length ? " — " + bits.join(" · ") : ""}`;
 }
 

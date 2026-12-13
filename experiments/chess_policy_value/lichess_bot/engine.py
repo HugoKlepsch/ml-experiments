@@ -195,7 +195,12 @@ def find_checkpoints(runs: Path, extra: list[Path] = ()) -> list[dict]:
 
     The id is the path relative to `runs` (absolute for a file elsewhere).
     Beside each checkpoint, eval.jsonl gives its held-out move-match accuracy
-    and every matches*.jsonl a Stockfish-ladder rating.
+    and the match logs its Stockfish ratings, keyed by log: "ladder" for
+    matches-ladder.jsonl or matches.jsonl, the rest by name (matches-x.jsonl
+    is "x"). A run's matches-ladder.jsonl replaces its matches.jsonl outright:
+    it was written to re-score one whose ratings came out wrong, as
+    2026-11-10x128's did (draws claimed before they happened), so no rating in
+    the old file stands, even for a checkpoint the new one leaves out.
     """
     found = []
     by_dir: dict[Path, tuple[dict, dict]] = {}
@@ -207,10 +212,14 @@ def find_checkpoints(runs: Path, extra: list[Path] = ()) -> list[dict]:
         if run not in by_dir:
             accuracy = {r["model"]: r.get("policy_accuracy") for r in _read_jsonl(run / "eval.jsonl") if "model" in r}
             ratings: dict[str, dict] = {}
-            for log in sorted(run.glob("matches*.jsonl")):
+            logs = sorted(run.glob("matches*.jsonl"))
+            if run / "matches-ladder.jsonl" in logs:
+                logs = [log for log in logs if log.name != "matches.jsonl"]
+            for log in logs:
+                key = "ladder" if log.stem in ("matches", "matches-ladder") else log.stem.removeprefix("matches-")
                 for r in _read_jsonl(log):
                     if "model" in r and "rating" in r:
-                        ratings.setdefault(r["model"], {})[log.stem] = [r["rating"], r.get("rating_95")]
+                        ratings.setdefault(r["model"], {})[key] = [r["rating"], r.get("rating_95")]
             by_dir[run] = (accuracy, ratings)
         accuracy, ratings = by_dir[run]
         match = _POSITIONS.search(path.name)

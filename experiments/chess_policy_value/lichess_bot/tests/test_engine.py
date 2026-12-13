@@ -117,8 +117,18 @@ class CheckpointTest(unittest.TestCase):
             self.assertEqual(found["model-00050.0M.pt"]["id"], "2026-11-10x128/model-00050.0M.pt")
             self.assertEqual(found["model-00050.0M.pt"]["positions_m"], 50.0)
             self.assertEqual(found["model-00050.0M.pt"]["accuracy"], 0.5)
-            self.assertEqual(found["model-00050.0M.pt"]["ratings"], {"matches": [1700, 50]})
+            self.assertEqual(found["model-00050.0M.pt"]["ratings"], {"ladder": [1700, 50]})
             self.assertIsNone(found["model-00025.0M.pt"]["accuracy"])
+
+            # A re-scored ladder replaces matches.jsonl entirely, even for checkpoints it doesn't cover.
+            rows = [{"model": "model-00025.0M.pt", "rating": 1900, "rating_95": 60},
+                    {"model": "model-00050.0M.pt", "rating": 1800, "rating_95": 40}]
+            (run / "matches.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            (run / "matches-ladder.jsonl").write_text(json.dumps({"model": "model-00050.0M.pt", "rating": 1600, "rating_95": 40}) + "\n")
+            (run / "matches-search.jsonl").write_text(json.dumps({"model": "model-00050.0M.pt", "rating": 2000}) + "\n")
+            found = {c["name"]: c for c in find_checkpoints(runs)}
+            self.assertEqual(found["model-00050.0M.pt"]["ratings"], {"ladder": [1600, 40], "search": [2000, None]})
+            self.assertEqual(found["model-00025.0M.pt"]["ratings"], {})
 
             cache = ModelCache(runs, keep=1)
             first = cache.get("2026-11-10x128/model-00025.0M.pt")
