@@ -87,6 +87,7 @@ class FakeLichess:
         self.answers: dict[str, str] = {}  # user id -> "accept" or "decline" our challenges; others ignore them
         self.created: list[tuple[str, dict]] = []  # (username, form) for each challenge we sent
         self.cancelled: list[str] = []
+        self.limit_challenges: str | None = None  # a body to answer every challenge with, as HTTP 429
 
     @staticmethod
     def online_bot(name: str, **ratings: int) -> dict:
@@ -294,6 +295,9 @@ class FakeLichess:
         return web.json_response({"ok": True})
 
     async def h_create(self, request):
+        if self.limit_challenges is not None:
+            return web.Response(status=429, text=self.limit_challenges, content_type="application/json",
+                                headers={"Retry-After": "60"})
         data = await request.post()
         username = request.match_info["username"]
         cid = next(_ids)

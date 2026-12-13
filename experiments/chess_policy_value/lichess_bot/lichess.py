@@ -42,7 +42,10 @@ class LichessError(Exception):
 
 
 class RateLimited(LichessError):
-    """HTTP 429. Lichess asks for a full minute's wait before trying again."""
+    """HTTP 429. Lichess asks for a full minute's wait before trying again.
+
+    The message is what Lichess said, plus its Retry-After header if it sent one.
+    """
 
 
 def _error_message(body: str) -> str:
@@ -54,6 +57,13 @@ def _error_message(body: str) -> str:
         error = data["error"]
         return error if isinstance(error, str) else json.dumps(error)
     return body.strip()[:200]
+
+
+def _rate_limited(resp: aiohttp.ClientResponse, body: str) -> RateLimited:
+    message = _error_message(body) or "no reason given"
+    if resp.headers.get("Retry-After"):
+        message += f" (Retry-After: {resp.headers['Retry-After']})"
+    return RateLimited(429, message)
 
 
 class Lichess:
@@ -86,7 +96,7 @@ class Lichess:
             ) as resp:
                 body = await resp.text()
                 if resp.status == 429:
-                    raise RateLimited(429, "rate limited")
+                    raise _rate_limited(resp, body)
                 if resp.status >= 400:
                     raise LichessError(resp.status, _error_message(body))
                 return json.loads(body) if body.strip() else {}
@@ -103,7 +113,7 @@ class Lichess:
             timeout=aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=read_timeout),
         ) as resp:
             if resp.status == 429:
-                raise RateLimited(429, "rate limited")
+                raise _rate_limited(resp, await resp.text())
             if resp.status >= 400:
                 raise LichessError(resp.status, _error_message(await resp.text()))
             if on_open:

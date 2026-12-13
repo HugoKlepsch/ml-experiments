@@ -349,6 +349,7 @@ class Bot:
         self._match_challenge: str | None = None
         self._match_next = 0.0
         self._match_backoff = 0.0
+        self._match_limit = ""  # what Lichess said when it last rate-limited matchmaking
         self._cooldown: dict[str, float] = {}  # user id -> no matchmaking challenge to them before then
         self._idle_since = time.time()
         self.chore_every = 2.0  # seconds
@@ -428,9 +429,9 @@ class Bot:
                 log.info("event stream closed; reconnecting")
             except asyncio.CancelledError:
                 raise
-            except RateLimited:
-                self.status, self.problem = "rate limited", "Lichess said slow down; waiting a minute"
-                log.warning("rate limited by Lichess; waiting 60 s")
+            except RateLimited as e:
+                self.status, self.problem = "rate limited", f"Lichess said slow down ({e.message}); waiting a minute"
+                log.warning("rate limited by Lichess (%s); waiting 60 s", e.message)
                 await asyncio.sleep(60)
             except (aiohttp.ClientError, asyncio.TimeoutError, LichessError, ValueError) as e:
                 self.status, self.problem = "reconnecting", f"event stream: {e!r}"
@@ -579,8 +580,8 @@ class Bot:
                 ch = await self.challenge(username, rated=rated, color=color, minutes=minutes, increment=increment,
                                           days=days, withdraw_when_full=True, why="from the online list")
                 sent.append(ch["id"])
-            except RateLimited:
-                failed += [{"username": u, "error": "Lichess is rate-limiting challenges; try later"}
+            except RateLimited as e:
+                failed += [{"username": u, "error": f"Lichess is rate-limiting challenges ({e.message}); try later"}
                            for u in usernames[i:]]
                 break
             except LichessError as e:
@@ -692,7 +693,8 @@ class Bot:
             return
         if now < self._match_next:
             if self._match_backoff:
-                self.match_note = f"Lichess is limiting challenges; trying again in {_duration(self._match_next - now)}"
+                self.match_note = (f"Lichess is limiting challenges ({self._match_limit}); "
+                                   f"trying again in {_duration(self._match_next - now)}")
             elif not self.match_note.startswith("no online bot"):
                 self.match_note = f"next challenge in {_duration(self._match_next - now)}"
             return
@@ -718,10 +720,12 @@ class Bot:
             ch = await self.challenge(pick["username"], rated=s.match_rated, color="random", minutes=s.match_minutes,
                                       increment=s.match_increment, days=None, withdraw_when_full=True,
                                       why="by matchmaking")
-        except RateLimited:
+        except RateLimited as e:
             self._match_backoff = min(max(self._match_backoff * 2, 600.0), 7200.0)
             self._match_next = now + max(self._match_backoff, gap)
-            log.warning("matchmaking: Lichess is rate-limiting challenges; pausing %.0f min", self._match_backoff / 60)
+            self._match_limit = e.message
+            log.warning("matchmaking: Lichess is rate-limiting challenges (%s); pausing %s",
+                        e.message, _duration(self._match_next - now))
             return
         except LichessError as e:
             log.info("matchmaking: Lichess refused a challenge to %s: %s", pick["username"], e.message)

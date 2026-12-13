@@ -294,6 +294,25 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fake.created), 1)
         self.assertEqual(self.bot.match_note, "next challenge in 5 min")
 
+    async def test_what_lichess_says_when_rate_limiting_is_kept(self):
+        fake = FakeLichess()
+        fake.online = [FakeLichess.online_bot("Busy", blitz=1500)]
+        fake.limit_challenges = json.dumps({"error": "Too many challenges today"})
+        await self.start(fake)
+        result = await self.bot.challenge_bots(["Busy", "Other"], rated=False, color="random", minutes=3, increment=2,
+                                               days=None)
+        self.assertEqual([f["error"] for f in result["failed"]], 2 * [
+            "Lichess is rate-limiting challenges (Too many challenges today (Retry-After: 60)); try later"])
+        self.bot.chore_every = 0.05
+        with self.assertLogs("chess_policy_value.lichess_bot.bot", "WARNING") as logs:
+            self.bot.update_settings({"match_enabled": True, "match_idle_minutes": 0, "match_minutes": 3,
+                                      "match_increment": 2})
+            await until(lambda: self.bot.match_note.startswith("Lichess is limiting"), what="matchmaking to back off")
+        said = "(Too many challenges today (Retry-After: 60)); pausing 10 min"
+        self.assertTrue(any(said in line for line in logs.output), logs.output)
+        self.assertTrue(self.bot.match_note.startswith(
+            "Lichess is limiting challenges (Too many challenges today (Retry-After: 60)); trying again in"))
+
     async def test_dashboard(self):
         fake = FakeLichess()
         await self.start(fake)
