@@ -31,8 +31,8 @@ board. Time forfeits, bots and games from set-up positions are dropped. Every
 position becomes one row of 74 bytes in `.npz` shards. Games are split 99 / 1
 into train and test by a hash of their Lichess id, so no game is on both sides.
 
-For November 2026, 4.65% of games pass the filter, measured on the month's
-first 2M games: about 4.4M games, 72 positions each, 318M positions in all.
+For November 2026, 4.45% of the month's 95.1M games passed the filter: 4.23M
+games, 72 positions each, 301M positions to train on and 3.1M held out.
 
 ## Running it
 
@@ -64,12 +64,14 @@ What a run writes:
 - `model-NNNNN.NM.pt`: the weights at each evaluation; `last.pt` adds the
   optimizer state for `--resume`.
 - `matches.jsonl`: for each checkpoint, 100 games against Stockfish at each of
-  1400, 1800, 2200 and 2600 (`UCI_LimitStrength`), from 50 openings taken after
+  1320, 1500, 1700 and 1900 (`UCI_LimitStrength`), from 50 openings taken after
   four moves of held-out games, each played with both colours. The network plays
   its policy's top legal move. A maximum-likelihood rating fits all levels at
-  once. Stockfish calibrates those levels against an engine rating list at a
-  longer time control, so the rating compares checkpoints of this run with each
-  other; it isn't a Lichess rating.
+  once. Keep the levels (`--elos`) near the network's strength: far from it they
+  disagree with each other (see Results). Stockfish calibrates its levels
+  against an engine rating list at a longer time control, so the rating compares
+  checkpoints with each other; it isn't a Lichess rating. `--pgn` saves the
+  games too, and `--log` writes to another file, for re-scoring a finished run.
 
 ## Playing on Lichess
 
@@ -111,4 +113,76 @@ comes first, and that is slower per position.
 
 ## Results
 
-The November 2026 run started on 2026-12-12; results will go here.
+### November 2026, 10 blocks × 128 channels
+
+Trained on 2026-12-12 on fatman: two passes over the month's 301M positions in
+8 hours, at 21,300 positions a second.
+
+**Predicting the human's move.** How often the policy's top move is the move
+played, in held-out games, by move number:
+
+| positions trained | all | 1–10 | 11–20 | 21–30 | 31–40 | 41–60 | 61+ |
+|---|---|---|---|---|---|---|---|
+| 25M | 49.3% | 52.2% | 47.5% | 46.8% | 48.3% | 51.9% | 52.1% |
+| 100M | 52.7% | 53.9% | 51.0% | 51.1% | 52.8% | 55.9% | 56.4% |
+| 200M | 53.8% | 54.3% | 52.3% | 52.6% | 54.2% | 57.4% | 57.4% |
+| 300M | 54.5% | 54.8% | 53.0% | 53.5% | 55.2% | 58.0% | 58.2% |
+| 400M | 55.4% | 55.3% | 53.8% | 54.6% | 56.2% | 59.1% | 58.9% |
+| 500M | 56.1% | 55.8% | 54.5% | 55.4% | 57.1% | 60.0% | 59.8% |
+| 602M (end) | 56.4% | 56.0% | 54.8% | 55.8% | 57.5% | 60.3% | 60.2% |
+
+- **The openings question.** Early on, the opening was the easiest stretch to
+  predict: 5.4 points better than moves 21–30. By the end the gap was 0.2
+  points. The network learned the well-trodden openings first and the
+  middlegame later, but it did learn it. Moves 11–20, just out of the opening,
+  ended as the hardest. Move number is only a rough stand-in for unfamiliar
+  territory, though: endgames score highest because they have fewer sensible
+  moves, not because they are familiar. A sharper test would split held-out
+  positions by whether they occur in the training data at all.
+- **No overfitting.** Training and held-out loss ended level (1.295 against
+  1.300), so two passes over one month didn't memorise it. A bigger network
+  has room to learn more from the same data.
+- **Value head.** Win/draw/loss for the side to move went from 59.0% to 61.5%
+  correct: 50% in moves 1–10, where the result is far off, and 82% after
+  move 60.
+
+**Playing strength against Stockfish.** Scores against each `UCI_Elo` level,
+100 games each, and the rating that fits all four (± its 95% interval):
+
+| positions trained | rating | vs 1320 | vs 1500 | vs 1700 | vs 1900 |
+|---|---|---|---|---|---|
+| 25M | 1383 ± 43 | 53% | 32% | 16% | 11% |
+| 50M | 1521 ± 40 | 68% | 51% | 29% | 18% |
+| 100M | 1529 ± 40 | 76% | 44% | 29% | 20% |
+| 200M | 1587 ± 40 | 76% | 60% | 33% | 25% |
+| 300M | 1594 ± 40 | 85% | 56% | 37% | 19% |
+| 400M | 1605 ± 40 | 78% | 58% | 43% | 22% |
+| 500M | 1636 ± 40 | 80% | 59% | 46% | 29% |
+| 602M (end) | 1653 ± 40 | 85% | 67% | 40% | 29% |
+
+Strength rose fastest in the first 50M positions, then slowly; the last seven
+checkpoints average 1644. Differences of 40 or so between neighbouring
+checkpoints are noise.
+
+- **Only near levels count.** For the final checkpoint, the levels 1320, 1500
+  and 1700 each imply about 1620 on their own, 1900 implies 1740, and in a
+  separate set of games 2200 implied 1950 and 2600 implied 2160. Stockfish
+  weakens itself by now and then picking a clearly worse move at random, and the
+  network wins some of those games against levels far above it. The Elo
+  formula doesn't describe that, so the ladder sits close to the network.
+- **The first scoring was wrong.** The run's matches originally used
+  python-chess's `claim_draw=True`, which ends a game as soon as the side to
+  move *could* repeat a position a third time. Stockfish, winning, would never
+  do that, but the game was drawn anyway: none of the "threefold" draws in a
+  200-game check had actually repeated. That set (levels 1400–2600) rated the
+  final checkpoint 1849. Draws are now called only once they happen, and the
+  table above is the re-scored `matches-ladder.jsonl`.
+
+**Where it breaks.** Across the 10,000 ladder games, the network stalemated
+Stockfish 289 times while ahead on material, throwing away about 6% of the
+games it should have won. It plays the policy's top move without looking
+ahead, and its training games rarely show how to finish off a won endgame:
+most likely because the losing side usually resigns instead of playing on to
+mate. A search on top fixes this kind of mistake. The Lichess bot's search
+mode scores stalemate by the rules, and against the policy alone it won 39
+games of 40 and drew the other (see [`lichess_bot/`](lichess_bot/)).

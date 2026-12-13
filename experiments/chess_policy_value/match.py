@@ -16,7 +16,10 @@ With --pgn every game is saved too, in a file of the same name ending in .pgn.
 
 Read that number as a yardstick for comparing checkpoints, not as a Lichess
 rating: Stockfish calibrates its UCI_Elo levels against an engine rating list,
-at a longer time control than these games use.
+at a longer time control than these games use. Keep the levels near the
+network's own strength. Stockfish weakens itself by now and then picking a
+clearly worse move at random, so far stronger levels lose more games than the
+Elo formula expects and inflate the fit.
 
 --watch scores every model-*.pt in a run directory that isn't in the log yet,
 waits for train.py to write more, and stops once the run's done.json exists and
@@ -25,7 +28,7 @@ alongside training without slowing the GPU. On a finished run, --watch with a
 new --log re-scores every checkpoint, for instance against other --elos:
 
     python -m chess_policy_value.match --watch runs/2026-11-10x128 --openings data/2026-11 \\
-        --elos 1320 1500 1700 1900 --log matches-ladder.jsonl --pgn
+        --elos 1600 1800 2000 2200 --log matches-stronger.jsonl --pgn
 """
 
 import argparse
@@ -47,7 +50,7 @@ from .data import load_shards, shard_paths
 from .encoding import decode_board, encode_board, legal_move_indices
 from .model import load_model
 
-DEFAULT_ELOS = (1400, 1800, 2200, 2600)
+DEFAULT_ELOS = (1320, 1500, 1700, 1900)  # 1320 is the lowest UCI_Elo Stockfish allows
 
 
 def expected_score(rating: float, opponent: float) -> float:
