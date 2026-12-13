@@ -100,21 +100,41 @@ class PolicyPlayer:
         return moves[int(torch.argmax(policy_logits[0, torch.from_numpy(indices)]))]
 
 
+def game_end(board: chess.Board):
+    """(winner, how it ended) once the game is over, else None; the winner is None for a draw.
+
+    Checkmate, stalemate and insufficient material end the game. So do a
+    position occurring for the third time and fifty moves without a capture or
+    pawn move, but only once they have happened, as engine-testing tools call
+    them. python-chess's claim_draw=True would also end the game when the side
+    to move merely could repeat: Stockfish, winning, would never choose that
+    move, and the first matches handed the network dozens of draws that way.
+    """
+    outcome = board.outcome()
+    if outcome is not None:
+        return outcome.winner, outcome.termination.name.lower()
+    if board.is_repetition(3):
+        return None, "threefold_repetition"
+    if board.halfmove_clock >= 100:
+        return None, "fifty_moves"
+    return None
+
+
 def play_game(choose_network, choose_engine, start_fen: str, network_white: bool, max_plies: int = 400):
     """Play one game; return (score for the network, the final board, how it ended)."""
     board = chess.Board(start_fen)
     for _ in range(max_plies):
-        if board.is_game_over(claim_draw=True):
+        if game_end(board):
             break
         network_to_move = (board.turn == chess.WHITE) == network_white
         board.push(choose_network(board) if network_to_move else choose_engine(board))
-    outcome = board.outcome(claim_draw=True)
-    if outcome is None:
+    end = game_end(board)
+    if end is None:
         return 0.5, board, "move limit"
-    ending = outcome.termination.name.lower()
-    if outcome.winner is None:
+    winner, ending = end
+    if winner is None:
         return 0.5, board, ending
-    return float(outcome.winner == network_white), board, ending
+    return float(winner == network_white), board, ending
 
 
 def game_record(model_name: str, elo: int, start_fen: str, network_white: bool, score: float,

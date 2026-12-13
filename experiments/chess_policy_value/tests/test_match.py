@@ -53,6 +53,25 @@ class GameTest(unittest.TestCase):
         score, board, ending = play_game(shuffle, shuffle, chess.STARTING_FEN, True, max_plies=6)
         self.assertEqual((score, len(board.move_stack), ending), (0.5, 6, "move limit"))
 
+    def test_a_repetition_one_move_away_does_not_end_the_game(self):
+        # After 4. Ng1, Black could reach the start position a third time with Ng8,
+        # but plays e6 instead, so the game goes on to the move limit.
+        white = scripted(["Nf3", "Ng1", "Nf3", "Ng1"])
+        black = scripted(["Nf6", "Ng8", "Nf6", "e6"])
+        score, board, ending = play_game(white, black, chess.STARTING_FEN, True, max_plies=8)
+        self.assertEqual((score, len(board.move_stack), ending), (0.5, 8, "move limit"))
+
+    def test_a_third_occurrence_ends_the_game(self):
+        white = scripted(["Nf3", "Ng1", "Nf3", "Ng1"])
+        black = scripted(["Nf6", "Ng8", "Nf6", "Ng8"])
+        score, board, ending = play_game(white, black, chess.STARTING_FEN, True)
+        self.assertEqual((score, len(board.move_stack), ending), (0.5, 8, "threefold_repetition"))
+
+    def test_fifty_moves_end_the_game_once_reached(self):
+        start = "4k3/8/8/8/8/8/8/R3K3 w - - 99 80"  # one quiet move away
+        score, board, ending = play_game(scripted(["Ra2"]), scripted([]), start, True)
+        self.assertEqual((score, len(board.move_stack), ending), (0.5, 1, "fifty_moves"))
+
     def test_record_reads_back_as_the_game(self):
         start = chess.Board()
         start.push_san("f3")  # games start from an opening position, not the initial one
