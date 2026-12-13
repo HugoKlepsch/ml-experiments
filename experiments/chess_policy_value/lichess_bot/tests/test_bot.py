@@ -101,6 +101,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await self.lichess.__aenter__()
         self.addAsyncCleanup(self.lichess.__aexit__, None, None, None)
         self.bot = Bot(self.lichess, ModelCache(test_runs(tmp)), tmp / "state")
+        settings = {"play": {"mode": "policy"}, **settings}  # instant moves keep the games short
         self.bot.settings = updated_settings(self.bot.settings, settings, set())
         self.task = asyncio.create_task(self.bot.run())
 

@@ -2,12 +2,13 @@
 
 Two ways to play, chosen per game in the bot's settings:
 
+- search (the default): a PUCT tree search (the AlphaZero kind, see search.py)
+  that uses the policy head to decide which moves to look at and the value head
+  to judge the positions it reaches. It spends what the clock allows and plays
+  the move it visited most. At one second a move it beat policy-only play 39-0
+  with one draw, but it isn't what the experiment's ratings measure.
 - policy: one forward pass, then the policy head's most likely legal move. This
   is how match.py plays, so its Stockfish ratings describe this mode.
-- search: a PUCT tree search (the AlphaZero kind, see search.py) that uses the
-  policy head to decide which moves to look at and the value head to judge the
-  positions it reaches. It spends what the clock allows and plays the move it
-  visited most. Stronger in principle, but not what the experiment measured.
 
 Either can sample instead of taking the top move for the first few plies
 (`temperature`, `temperature_plies`), so that two deterministic engines don't
@@ -82,7 +83,7 @@ class Network:
 @dataclass
 class PlaySettings:
     """How to choose a move. The bot snapshots these at the start of each game."""
-    mode: str = "policy"  # "policy" or "search"
+    mode: str = "search"  # "search" or "policy"
     max_nodes: int = 4000  # search: positions evaluated per move, at most
     max_seconds: float = 10.0  # search: thinking time per move, at most
     c_puct: float = 2.0  # search: how much the policy's preferences outweigh the values found so far

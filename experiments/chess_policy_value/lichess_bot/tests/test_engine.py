@@ -55,7 +55,7 @@ class EvaluateTest(unittest.TestCase):
         player = PolicyPlayer(net.model)
         board = chess.Board()
         for _ in range(12):  # both colours: Black's positions are flipped
-            choice = choose_move(net, board, PlaySettings(), 0)
+            choice = choose_move(net, board, PlaySettings(mode="policy"), 0)
             self.assertEqual(choice.move, player.choose(board))
             board.push(choice.move)
 
@@ -67,7 +67,7 @@ class ChooseTest(unittest.TestCase):
     def test_search_finds_mate_the_policy_misses(self):
         net = small_network()
         board = chess.Board(MATE_IN_ONE)
-        self.assertNotEqual(choose_move(net, board, PlaySettings(), 0).san, "Qxf7#")
+        self.assertNotEqual(choose_move(net, board, PlaySettings(mode="policy"), 30).san, "Qxf7#")
         choice = choose_move(net, board, PlaySettings(mode="search", max_nodes=400), 30)
         self.assertEqual(choice.san, "Qxf7#")
         self.assertGreater(choice.expected_score, 0.99)
@@ -88,7 +88,7 @@ class ChooseTest(unittest.TestCase):
     def test_temperature_varies_the_opening_only(self):
         net = small_network()
         rng = np.random.default_rng(0)
-        settings = PlaySettings(temperature=1.0, temperature_plies=4)
+        settings = PlaySettings(mode="policy", temperature=1.0, temperature_plies=4)
         early = {choose_move(net, chess.Board(), settings, 0, rng).san for _ in range(30)}
         self.assertGreater(len(early), 3)
         late = chess.Board()

@@ -79,11 +79,16 @@ by IP address or `localhost`; add a host name with `--allow-host <name>`.
 
 | mode | what it does |
 |---|---|
+| search (default) | A PUCT tree search, as in AlphaZero: the policy head decides which moves to look at, the value head judges the positions reached, mate and draws are scored by the rules. Plays the move it visited most. Spends about 1/30 of the remaining clock plus most of the increment per move, capped by "max seconds"; under 2 s left, it plays the policy move. |
 | policy | One forward pass; plays the policy head's most likely legal move. Instant. This is how `match.py` plays, so its Stockfish-ladder ratings (shown next to each checkpoint) describe this mode. |
-| search | A PUCT tree search, as in AlphaZero: the policy head decides which moves to look at, the value head judges the positions reached, mate and draws are scored by the rules. Plays the move it visited most. Spends about 1/30 of the remaining clock plus most of the increment per move, capped by "max seconds"; under 2 s left, it plays the policy move. |
 
-Search should be the stronger of the two, but the experiment's ratings don't
-measure it. About 550 positions a second on a laptop CPU, batched 8 at a time.
+Search is much the stronger. On 2026-12-12, with `model-00400.0M.pt` on both
+sides, search at one second a move (about 1,100 positions, on one CPU thread of
+the training machine) played policy-only from 20 held-out openings, each with
+both colours: 39 wins, 1 draw, no losses. A network playing itself exaggerates
+the gap, so expect less against other engines, and the experiment's Stockfish
+ratings say nothing about search. It runs about 550 positions a second on a
+laptop CPU, batched 8 at a time.
 
 Other settings:
 
