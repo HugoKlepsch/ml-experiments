@@ -7,7 +7,11 @@
 #
 # Every step is skipped or resumed if it already happened, so running it again
 # after an interruption picks up where it stopped. Extra arguments go to
-# train.py (e.g. --epochs 1).
+# train.py (e.g. --epochs 1). The run directory is named after the network's
+# size, so a different size starts its own run instead of resuming another:
+#
+#     setsid nohup ./run_month.sh 2026-11 --blocks 20 --channels 256 \
+#         > runs/2026-11-20x256.log 2>&1 < /dev/null &
 set -eo pipefail
 month=$1
 shift
@@ -19,7 +23,18 @@ name=lichess_db_standard_rated_$month.pgn.zst
 url=https://database.lichess.org/standard/$name
 zst=data/$name
 data=data/$month
-run=runs/$month-10x128
+# The size, read from the arguments train.py gets; 10 x 128 is its default.
+blocks=10 channels=128
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case ${args[i]} in
+        --blocks) blocks=${args[i + 1]} ;;
+        --blocks=*) blocks=${args[i]#*=} ;;
+        --channels) channels=${args[i + 1]} ;;
+        --channels=*) channels=${args[i]#*=} ;;
+    esac
+done
+run=runs/$month-${blocks}x$channels
 mkdir -p data runs
 
 # Wait for a download someone else started, then finish it if it's short.
@@ -40,7 +55,7 @@ if [ ! -f "$data/summary.json" ]; then
 fi
 
 if command -v stockfish >/dev/null; then
-    setsid nohup python -m chess_policy_value.match --watch "$run" --openings "$data" \
+    setsid nohup python -m chess_policy_value.match --watch "$run" --openings "$data" --pgn \
         > "$run-matches.log" 2>&1 < /dev/null &
 else
     echo "stockfish isn't installed: start the matches later with" >&2

@@ -44,8 +44,10 @@ setsid nohup ./run_month.sh 2026-11 > runs/2026-11.log 2>&1 < /dev/null &
 
 That downloads the month, preprocesses it, trains for two epochs into
 `runs/2026-11-10x128/`, and starts the Stockfish matches alongside. Run it again
-after an interruption and it carries on where it stopped. The steps also run on
-their own:
+after an interruption and it carries on where it stopped. Extra arguments go to
+`train.py`, and the run directory is named after the network's size, so
+`./run_month.sh 2026-11 --blocks 20 --channels 256` trains into
+`runs/2026-11-20x256/`. The steps also run on their own:
 
 ```bash
 python -m chess_policy_value.preprocess data/lichess_db_standard_rated_2026-11.pgn.zst --out data/2026-11
