@@ -246,11 +246,12 @@ input.inline { width: 80px !important; display: inline-block; }
         <label>Time control<select name="match_tc"></select></label>
         <label>Rating range, ± (0 = any)<input type="number" name="match_rating_range" min="0" max="3000" step="1"></label>
         <label>Idle first, minutes<input type="number" name="match_idle_minutes" min="0" max="1440" step="any"></label>
+        <label>Between challenges, minutes<input type="number" name="match_gap_minutes" min="1" max="1440" step="any"></label>
       </div>
       <label class="check"><input type="checkbox" name="match_rated"> Rated</label>
       <div class="row"><button class="primary" type="submit">Save matchmaking</button><span class="msg" id="match-msg"></span></div>
       <div class="sub" style="font-size:13px">Now: <span id="match-note">off</span></div>
-      <div class="muted" style="font-size:12px">One challenge at a time, a minute apart. A bot that declines is left alone for an hour (20 minutes if it said "later"); one that doesn't answer, for an hour. While a matchmade game is on, a challenge from your friend is declined as "later" unless "games at once" leaves room, so switch this off while you wait for them.</div>
+      <div class="muted" style="font-size:12px">One challenge at a time, at most one per "between challenges" minutes whether it's accepted, declined, ignored or refused. A bot that declines is left alone for an hour (20 minutes if it said "later"); one that doesn't answer, for an hour. While a matchmade game is on, a challenge from your friend is declined as "later" unless "games at once" leaves room, so switch this off while you wait for them.</div>
     </form>
   </section>
 
@@ -758,6 +759,7 @@ function fillMatch(s) {
   f.elements.match_rated.checked = st.match_rated;
   f.elements.match_rating_range.value = st.match_rating_range;
   f.elements.match_idle_minutes.value = st.match_idle_minutes;
+  f.elements.match_gap_minutes.value = st.match_gap_minutes;
   matchDirty = false;
 }
 $("#match-form").addEventListener("input", () => { matchDirty = true; });
@@ -768,7 +770,8 @@ $("#match-form").addEventListener("submit", async (e) => {
   try {
     await post("/api/settings", { match_enabled: f.elements.match_enabled.checked, match_minutes: m, match_increment: i,
       match_rated: f.elements.match_rated.checked, match_rating_range: Number(f.elements.match_rating_range.value),
-      match_idle_minutes: Number(f.elements.match_idle_minutes.value) });
+      match_idle_minutes: Number(f.elements.match_idle_minutes.value),
+      match_gap_minutes: Number(f.elements.match_gap_minutes.value) });
     msg.className = "msg ok"; msg.textContent = "Saved.";
     await refresh(); fillMatch(state);
   } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }

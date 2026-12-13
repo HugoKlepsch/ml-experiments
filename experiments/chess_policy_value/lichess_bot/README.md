@@ -129,10 +129,15 @@ find games besides waiting:
   and is rated within the set range of our rating at that speed. (A new account's
   ratings are placeholders, 3000 ± 500 here, so until we've played that speed,
   "our rating" is the one at the speed we've played most, or 1500.) It sends one
-  challenge at a time, a minute apart. A bot that declines is left alone for an
-  hour, or 20 minutes if it said "later"; one that doesn't answer, for an hour.
-  If Lichess rate-limits the challenges, matchmaking pauses for 10 minutes and
-  doubles the pause each time, up to 2 hours. The status line under its settings
+  challenge at a time, and at most one every "between challenges" minutes (5 by
+  default) whether it is accepted, declined, ignored or refused. A bot that
+  declines is left alone for an hour, or 20 minutes if it said "later"; one that
+  doesn't answer, for an hour. If Lichess rate-limits the challenges, matchmaking
+  pauses for 10 minutes, or the gap if that's longer, and doubles the pause each
+  time, up to 2 hours. The gap used to be a fixed minute: on the first night that
+  made about 190 challenge requests in under three hours and 57 games, and then
+  Lichess answered every challenge with HTTP 429 for at least 11 hours. It didn't
+  say which limit that was. The status line under its settings
   says what it is doing. A matchmade game takes a slot like any other, so a
   friend's challenge that arrives meanwhile is declined as "later" unless "games
   at once" leaves room.

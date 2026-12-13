@@ -12,7 +12,8 @@ game in the record belongs to exactly one configuration.
 Lichess has no matchmaking for bots (they can't use the lobby), so games
 happen only by challenge. Besides answering challenges, the bot can challenge
 bots from the online list on request, and, if matchmaking is switched on,
-challenge a random suitable one by itself whenever it has been idle a while.
+challenge a random suitable one by itself whenever it has been idle a while,
+and no more often than a set number of minutes.
 
 Files, in the state directory (runs/lichess_bot/ by default):
     settings.json   what the dashboard last saved
@@ -74,6 +75,7 @@ class Settings:
     match_rated: bool = False
     match_rating_range: int = 300  # only bots within this of our rating at that speed; 0: any
     match_idle_minutes: float = 2.0  # idle this long first, so a friend's challenge can still find us free
+    match_gap_minutes: float = 5.0  # at most one challenge this often, whatever became of the last one
 
     def to_json(self) -> dict:
         return dataclasses.asdict(self)
@@ -86,7 +88,7 @@ _LIMITS = {
     "accept_mode": ("auto", "manual"), "max_games": (1, 20), "draw_below": (0.0, 1.0),
     "device": ("cpu", "cuda"), "threads": (1, os.cpu_count() or 64),
     "match_minutes": (0.25, 180.0), "match_increment": (0, 60), "match_rating_range": (0, 3000),
-    "match_idle_minutes": (0.0, 1440.0),
+    "match_idle_minutes": (0.0, 1440.0), "match_gap_minutes": (1.0, 1440.0),
 }
 
 
@@ -153,6 +155,11 @@ def updated_settings(settings: Settings, patch: dict, model_ids: set[str]) -> Se
     if speed_of(new.match_minutes * 60, new.match_increment) == "ultraBullet":
         raise ValueError("bots can't play UltraBullet; give matchmaking a longer clock")
     return new
+
+
+def _duration(seconds: float) -> str:
+    """'45 s' or, from two minutes up, '14 min'."""
+    return f"{seconds:.0f} s" if seconds < 120 else f"{seconds / 60:.0f} min"
 
 
 def bot_summary(user: dict) -> dict:
@@ -339,7 +346,6 @@ class Bot:
         # Matchmaking
         self.rng = random.Random()
         self.match_note = "off"
-        self.match_gap = 60.0  # seconds between matchmaking challenges
         self._match_challenge: str | None = None
         self._match_next = 0.0
         self._match_backoff = 0.0
@@ -682,13 +688,13 @@ class Bot:
             return
         idle_left = self._idle_since + s.match_idle_minutes * 60 - now
         if idle_left > 0:
-            self.match_note = f"challenging a bot once idle for {idle_left:.0f} s more"
+            self.match_note = f"challenging a bot once idle for {_duration(idle_left)} more"
             return
         if now < self._match_next:
             if self._match_backoff:
-                self.match_note = f"Lichess is limiting challenges; trying again in {self._match_next - now:.0f} s"
+                self.match_note = f"Lichess is limiting challenges; trying again in {_duration(self._match_next - now)}"
             elif not self.match_note.startswith("no online bot"):
-                self.match_note = f"next challenge in {self._match_next - now:.0f} s"
+                self.match_note = f"next challenge in {_duration(self._match_next - now)}"
             return
 
         speed = speed_of(s.match_minutes * 60, s.match_increment)
@@ -707,23 +713,24 @@ class Bot:
                                f"{within}); looking again in 2 min")
             self._match_next = now + 120
             return
+        gap = s.match_gap_minutes * 60  # counted from every request, whatever the answer
         try:
             ch = await self.challenge(pick["username"], rated=s.match_rated, color="random", minutes=s.match_minutes,
                                       increment=s.match_increment, days=None, withdraw_when_full=True,
                                       why="by matchmaking")
         except RateLimited:
             self._match_backoff = min(max(self._match_backoff * 2, 600.0), 7200.0)
-            self._match_next = now + self._match_backoff
+            self._match_next = now + max(self._match_backoff, gap)
             log.warning("matchmaking: Lichess is rate-limiting challenges; pausing %.0f min", self._match_backoff / 60)
             return
         except LichessError as e:
             log.info("matchmaking: Lichess refused a challenge to %s: %s", pick["username"], e.message)
             self._cooldown[pick["id"]] = now + 6 * 3600
-            self._match_next = now + 10
+            self._match_next = now + gap
             return
         self._match_backoff = 0.0
         self._match_challenge = ch["id"]
-        self._match_next = now + self.match_gap
+        self._match_next = now + gap
         self.match_note = f"waiting for {pick['username']} to answer"
 
     def update_settings(self, patch: dict) -> Settings:

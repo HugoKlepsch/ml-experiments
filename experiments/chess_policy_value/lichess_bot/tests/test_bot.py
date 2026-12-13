@@ -94,7 +94,7 @@ class MatchmakingRulesTest(unittest.TestCase):
         s = updated_settings(Settings(), {"match_enabled": True, "match_minutes": 1, "match_increment": 0}, set())
         self.assertEqual((s.match_enabled, s.match_minutes), (True, 1.0))
         for patch in [{"match_minutes": 0.6}, {"match_minutes": 0.25, "match_increment": 0},
-                      {"match_rating_range": -1}, {"match_increment": 61}]:
+                      {"match_rating_range": -1}, {"match_increment": 61}, {"match_gap_minutes": 0.5}]:
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 updated_settings(Settings(), patch, set())
 
@@ -280,6 +280,19 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.records[0]["opponent"]["name"], "Near")
         self.assertEqual([name for name, _ in fake.created], ["Near"])
         self.assertEqual((fake.created[0][1]["clock.limit"], fake.created[0][1]["rated"]), ("180", "false"))
+
+    async def test_matchmaking_waits_the_gap_whatever_the_answer(self):
+        fake = FakeLichess()
+        fake.online = [FakeLichess.online_bot("Grumpy", blitz=1500), FakeLichess.online_bot("Sulky", blitz=1500)]
+        fake.answers = {"grumpy": "decline", "sulky": "decline"}
+        await self.start(fake)
+        self.bot.chore_every = 0.05
+        self.bot.update_settings({"match_enabled": True, "match_idle_minutes": 0, "match_gap_minutes": 5,
+                                  "match_minutes": 3, "match_increment": 2})
+        await until(lambda: self.bot.answers, what="a decline")
+        await asyncio.sleep(0.5)  # ten chores: without the gap, the other bot would have been challenged by now
+        self.assertEqual(len(fake.created), 1)
+        self.assertEqual(self.bot.match_note, "next challenge in 5 min")
 
     async def test_dashboard(self):
         fake = FakeLichess()
