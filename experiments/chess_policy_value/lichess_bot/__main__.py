@@ -15,11 +15,11 @@ import argparse
 import asyncio
 import logging
 import os
+import shlex
 import stat
 import sys
 from pathlib import Path
 
-import torch
 from aiohttp import web
 
 from .bot import Bot
@@ -62,7 +62,9 @@ def setup_logging(state: Path) -> None:
 
 async def serve(args, token: str) -> None:
     async with Lichess(token, args.lichess_url) as lichess:
-        bot = Bot(lichess, ModelCache(args.runs, args.device), args.state, args.model, think_threads=args.games_threads)
+        command = shlex.join([sys.executable, "-m", "chess_policy_value.lichess_bot", *sys.argv[1:]])
+        bot = Bot(lichess, ModelCache(args.runs), args.state, args.model, think_threads=args.games_threads,
+                  command=command)
         runner = web.AppRunner(make_app(bot, set(args.allow_host)), access_log=None)
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
@@ -95,8 +97,6 @@ def main() -> None:
     p.add_argument("--model", type=Path, nargs="*", default=[], help="more checkpoint files to offer")
     p.add_argument("--state", type=Path, default=EXPERIMENT / "runs" / "lichess_bot",
                    help="where settings, the game record and the log go")
-    p.add_argument("--device", default="cpu", help="cpu, or cuda once the GPU is free")
-    p.add_argument("--threads", type=int, default=4, help="CPU threads per forward pass")
     p.add_argument("--games-threads", type=int, default=4, help="games that can think at the same time")
     p.add_argument("--host", default="127.0.0.1", help="dashboard address; keep it local and tunnel over SSH")
     p.add_argument("--port", type=int, default=8765)
@@ -134,7 +134,6 @@ def main() -> None:
         return
 
     setup_logging(args.state)
-    torch.set_num_threads(args.threads)
     try:
         asyncio.run(serve(args, token))
     except KeyboardInterrupt:

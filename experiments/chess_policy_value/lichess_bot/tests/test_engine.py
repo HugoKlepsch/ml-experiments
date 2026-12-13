@@ -122,9 +122,9 @@ class CheckpointTest(unittest.TestCase):
 
             cache = ModelCache(runs, keep=1)
             first = cache.get("2026-11-10x128/model-00025.0M.pt")
-            self.assertIs(cache.get("2026-11-10x128/model-00025.0M.pt"), first)
+            self.assertIs(cache.get("2026-11-10x128/model-00025.0M.pt", "cpu"), first)
             cache.get("2026-11-10x128/model-00050.0M.pt")
-            self.assertEqual(cache.loaded(), ["2026-11-10x128/model-00050.0M.pt"])
+            self.assertEqual(cache.loaded(), ["2026-11-10x128/model-00050.0M.pt on cpu"])
 
 
 if __name__ == "__main__":

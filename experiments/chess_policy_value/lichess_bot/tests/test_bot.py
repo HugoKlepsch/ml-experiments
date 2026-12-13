@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
+import torch
 from aiohttp.test_utils import TestClient, TestServer
 
 from chess_policy_value.lichess_bot.bot import Bot, Settings, challenge_verdict, summarize, updated_settings
@@ -60,6 +61,25 @@ class SettingsTest(unittest.TestCase):
                       {"accept_challenges": "yes"}, {"greeting": "x" * 141}, {"play": {"depth": 3}}]:
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 updated_settings(Settings(), patch, set())
+
+    def test_compute(self):
+        self.assertEqual(updated_settings(Settings(), {"threads": 2}, set()).threads, 2)
+        for patch in [{"threads": 0}, {"device": "tpu"}]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                updated_settings(Settings(), patch, set())
+        if torch.cuda.is_available():
+            self.assertEqual(updated_settings(Settings(), {"device": "cuda"}, set()).device, "cuda")
+        else:
+            with self.assertRaises(ValueError):
+                updated_settings(Settings(), {"device": "cuda"}, set())
+
+    def test_saved_settings_survive_one_bad_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "settings.json").write_text(json.dumps({"max_games": 99, "greeting": "glhf", "gone": 1}))
+            bot = Bot(None, ModelCache(state), state)
+            self.assertEqual((bot.settings.max_games, bot.settings.greeting), (Settings().max_games, "glhf"))
+            bot.pool.shutdown()
 
 
 class SummaryTest(unittest.TestCase):
@@ -128,6 +148,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(record["evals"]), 4)
         self.assertEqual([m for g, m, _ in fake.moves_posted], record["moves"][0::2])
         self.assertEqual(fake.chats, [(cid, "good luck")])
+        self.assertEqual(record["devices"], {"cpu": 4})
         saved = [json.loads(line) for line in (Path(self.tmp.name) / "state" / "games.jsonl").read_text().splitlines()]
         self.assertEqual(saved[0]["id"], cid)
         self.assertEqual(self.bot.games, {})
@@ -189,6 +210,10 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         state = await (await client.get("/api/state", headers=local)).json()
         self.assertEqual(state["bot"]["username"], "Testbot")
         self.assertEqual([c["id"] for c in state["checkpoints"]], ["run1/model-00001.0M.pt"])
+        self.assertEqual(state["bot"]["devices"][0]["id"], "cpu")
+
+        resp = await client.post("/api/settings", json={"threads": 2}, headers=local)  # takes effect mid-game too
+        self.assertEqual((resp.status, self.bot.settings.threads), (200, 2))
 
         resp = await client.post("/api/settings", json={"play": {"mode": "search"}, "max_games": 1}, headers=local)
         self.assertEqual(resp.status, 200)

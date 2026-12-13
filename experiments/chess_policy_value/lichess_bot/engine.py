@@ -16,6 +16,7 @@ replay the same game every time.
 """
 
 import json
+import os
 import re
 import threading
 import time
@@ -229,33 +230,51 @@ def find_checkpoints(runs: Path, extra: list[Path] = ()) -> list[dict]:
     return found
 
 
-class ModelCache:
-    """Loads checkpoints on demand and keeps the last few in memory (~50 MB each)."""
+def devices() -> list[dict]:
+    """Where the network can run here. Asking doesn't start CUDA, so it holds no GPU memory."""
+    found = [{"id": "cpu", "name": f"CPU ({os.cpu_count()} threads)"}]
+    if torch.cuda.is_available():
+        found.append({"id": "cuda", "name": "GPU (CUDA)"})
+    return found
 
-    def __init__(self, runs: Path, device: str = "cpu", keep: int = 3):
+
+def think(models: "ModelCache", ident: str, device: str, threads: int, board: chess.Board,
+          settings: PlaySettings, budget: float, rng: np.random.Generator) -> Choice:
+    """choose_move() with the checkpoint on `device` and `threads` CPU threads, for a worker thread.
+
+    The thread count is set on every call because each thread keeps its own.
+    """
+    torch.set_num_threads(threads)
+    return choose_move(models.get(ident, device), board, settings, budget, rng)
+
+
+class ModelCache:
+    """Loads checkpoints on demand, per device, and keeps the last few in memory (~50 MB each)."""
+
+    def __init__(self, runs: Path, keep: int = 4):
         self.runs = runs
-        self.device = device
         self.keep = keep
-        self._loaded: OrderedDict[str, Network] = OrderedDict()
+        self._loaded: OrderedDict[tuple[str, str], Network] = OrderedDict()
         self._lock = threading.Lock()
 
     def path(self, ident: str) -> Path:
         path = Path(ident)
         return path if path.is_absolute() else self.runs / path
 
-    def get(self, ident: str) -> Network:
+    def get(self, ident: str, device: str = "cpu") -> Network:
+        key = (ident, device)
         with self._lock:
-            if ident in self._loaded:
-                self._loaded.move_to_end(ident)
-                return self._loaded[ident]
-        model, _ = load_model(self.path(ident), self.device)
-        network = Network(model, self.device)
+            if key in self._loaded:
+                self._loaded.move_to_end(key)
+                return self._loaded[key]
+        model, _ = load_model(self.path(ident), device)
+        network = Network(model, device)
         with self._lock:
-            self._loaded[ident] = network
+            self._loaded[key] = network
             while len(self._loaded) > self.keep:
                 self._loaded.popitem(last=False)
         return network
 
     def loaded(self) -> list[str]:
         with self._lock:
-            return list(self._loaded)
+            return [f"{ident} on {device}" for ident, device in self._loaded]

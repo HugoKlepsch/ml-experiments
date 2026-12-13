@@ -45,7 +45,9 @@ Run one copy per token: Lichess keeps one event stream per account, and a
 second copy would knock the first one's off. It offers every `model-*.pt` under
 `runs/*/` (`--runs` for another directory, `--model` for single files) and keeps
 its settings, record and log in `runs/lichess_bot/`. It thinks on the CPU by default, which leaves a training
-run's GPU alone; `--device cuda` is faster for search once the GPU is free.
+run's GPU alone. Compute in the dashboard's settings switches it to the GPU, or
+changes the CPU threads, from the next move on, games in progress included,
+without a restart. Search gets more positions per move on the GPU.
 
 The dashboard listens on 127.0.0.1 only, because it can start and resign games.
 From another machine, tunnel to it:
@@ -71,7 +73,10 @@ by IP address or `localhost`; add a host name with `--allow-host <name>`.
   manual mode.
 - **Settings:** which checkpoint, how it plays, and which challenges it takes.
   A game keeps the settings it started with, so changes apply from the next one
-  and each finished game belongs to one configuration.
+  and each finished game belongs to one configuration. Compute (CPU or GPU, and
+  CPU threads) is the exception: it applies from the next move, and the record
+  counts how many moves each device played.
+- **Log:** the last lines of the log, and the command the bot was started with.
 - **Record:** score by opponent, by checkpoint and mode, and by speed; the recent
   games with links to Lichess; the log.
 

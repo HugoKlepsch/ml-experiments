@@ -20,6 +20,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -30,8 +31,9 @@ import aiohttp
 import chess
 import chess.svg
 import numpy as np
+import torch
 
-from .engine import ModelCache, Network, PlaySettings, choose_move, find_checkpoints, move_budget
+from .engine import ModelCache, Network, PlaySettings, devices, find_checkpoints, move_budget, think
 from .lichess import Lichess, LichessError, RateLimited
 
 log = logging.getLogger(__name__)
@@ -55,6 +57,8 @@ class Settings:
     max_games: int = 2
     draw_below: float = 0.35  # accept a draw offer, or claim a repetition, when our expected score is below this
     greeting: str = ""  # said in the player chat when a game starts
+    device: str = "cpu"  # "cpu" or "cuda"; unlike the rest, applies from the next move
+    threads: int = 4  # CPU threads per forward pass; also from the next move
 
     def to_json(self) -> dict:
         return dataclasses.asdict(self)
@@ -65,6 +69,7 @@ _LIMITS = {
     "mode": ("policy", "search"), "max_nodes": (1, 1_000_000), "max_seconds": (0.0, 600.0),
     "c_puct": (0.1, 20.0), "batch": (1, 256), "temperature": (0.0, 5.0), "temperature_plies": (0, 400),
     "accept_mode": ("auto", "manual"), "max_games": (1, 20), "draw_below": (0.0, 1.0),
+    "device": ("cpu", "cuda"), "threads": (1, os.cpu_count() or 64),
 }
 
 
@@ -124,6 +129,8 @@ def updated_settings(settings: Settings, patch: dict, model_ids: set[str]) -> Se
             setattr(new, name, _coerce(name, value, getattr(new, name)))
         else:
             raise ValueError(f"unknown setting {name}")
+    if new.device == "cuda" and not torch.cuda.is_available():
+        raise ValueError("there's no CUDA GPU on this machine")
     return new
 
 
@@ -208,6 +215,7 @@ class LiveGame:
     evals: list = field(default_factory=list)  # [ply, our expected score] after each of our moves
     think_seconds: list = field(default_factory=list)
     nodes: list = field(default_factory=list)
+    devices: dict = field(default_factory=dict)  # moves thought on each device
     chat: list = field(default_factory=list)
     moved_at_ply: int = -1
     finished: asyncio.Event = field(default_factory=asyncio.Event)
@@ -237,7 +245,7 @@ class LiveGame:
             "thinking": self.thinking, "last": self.last, "evals": self.evals, "model": self.model,
             "play": self.settings.play.to_json() if self.settings else None,
             "mean_think": round(float(np.mean(self.think_seconds)), 3) if self.think_seconds else None,
-            "chat": self.chat[-8:], "started_at": self.started_at,
+            "devices": self.devices, "chat": self.chat[-8:], "started_at": self.started_at,
         }
 
 
@@ -254,8 +262,10 @@ class _Ring(logging.Handler):
 
 class Bot:
     def __init__(self, lichess: Lichess, models: ModelCache, state_dir: Path, extra_models: list[Path] = (),
-                 think_threads: int = 4):
+                 think_threads: int = 4, command: str | None = None):
         self.li = lichess
+        self.command = command  # how this process was started, for the dashboard
+        self.cwd = os.getcwd()
         self.models = models
         self.extra_models = list(extra_models)
         self.dir = state_dir
@@ -291,12 +301,14 @@ class Bot:
         if not path.exists():
             return Settings()
         saved = json.loads(path.read_text())
-        known = {k: v for k, v in saved.items() if k in Settings.__dataclass_fields__ and k != "model"}
-        try:
-            settings = updated_settings(Settings(), known, set())
-        except ValueError as e:
-            log.warning("ignoring saved settings (%s)", e)
-            return Settings()
+        settings = Settings()
+        for key, value in saved.items():  # one at a time, so one bad value doesn't lose the rest
+            if key == "model":
+                continue
+            try:
+                settings = updated_settings(settings, {key: value}, set())
+            except ValueError as e:
+                log.warning("ignoring the saved setting %s (%s)", key, e)
         settings.model = saved.get("model", "latest")  # checked against the checkpoints when a game starts
         return settings
 
@@ -540,7 +552,7 @@ class Bot:
         try:
             if not game.model:
                 raise FileNotFoundError("no checkpoints found")
-            game.network = await loop.run_in_executor(self.pool, self.models.get, game.model)
+            game.network = await loop.run_in_executor(self.pool, self.models.get, game.model, self.settings.device)
         except Exception as e:  # noqa: BLE001 - any failure to load means we can't play this game
             log.error("game %s: can't load a model (%r); aborting", game.id, e)
             if not await self._quietly(self.li.abort(game.id)):
@@ -578,12 +590,21 @@ class Bot:
             remaining = game.times["wtime" if white else "btime"]
             increment = game.times["winc" if white else "binc"] or 0
         budget = move_budget(remaining, increment, play.max_seconds) if play.mode == "search" else 0.0
+        device, threads = self.settings.device, self.settings.threads  # compute settings apply at once
+        loop = asyncio.get_running_loop()
         game.thinking = True
         try:
-            choice = await asyncio.get_running_loop().run_in_executor(
-                self.pool, choose_move, game.network, board.copy(), play, budget, game.rng)
+            try:
+                choice = await loop.run_in_executor(self.pool, think, self.models, game.model, device, threads,
+                                                    board.copy(), play, budget, game.rng)
+            except Exception as e:  # noqa: BLE001 - e.g. out of GPU memory: think on the CPU this time
+                log.error("game %s: thinking on %s failed (%r); using the CPU", game.id, device, e)
+                device = "cpu"
+                choice = await loop.run_in_executor(self.pool, think, self.models, game.model, device, threads,
+                                                    board.copy(), play, budget, game.rng)
         finally:
             game.thinking = False
+        game.devices[device] = game.devices.get(device, 0) + 1
 
         after = board.copy()
         after.push(choice.move)
@@ -656,6 +677,7 @@ class Bot:
                 "evals": game.evals,
                 "mean_think": round(float(np.mean(game.think_seconds)), 3) if game.think_seconds else None,
                 "mean_nodes": round(float(np.mean(game.nodes)), 1) if game.nodes else None,
+                "devices": game.devices,
             }
             with open(self.dir / "games.jsonl", "a") as f:
                 f.write(json.dumps(record) + "\n")
@@ -684,7 +706,8 @@ class Bot:
                 "status": self.status, "problem": self.problem, "started_at": self.started_at,
                 "username": account.get("username"), "title": account.get("title"),
                 "url": account.get("url"), "perfs": perfs, "lichess": self.li.base_url,
-                "busy": self.busy(), "device": self.models.device, "loaded": self.models.loaded(),
+                "busy": self.busy(), "device": self.settings.device, "devices": devices(),
+                "loaded": self.models.loaded(), "command": self.command, "cwd": self.cwd,
             },
             "settings": self.settings.to_json(),
             "checkpoints": sorted(self.checkpoints(), key=lambda c: (c["run"], c["positions_m"] or 0, c["name"])),

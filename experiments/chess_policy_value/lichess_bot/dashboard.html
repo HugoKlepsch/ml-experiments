@@ -157,7 +157,7 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
     </div>
 
     <div class="card">
-      <div class="row spread"><h2>Settings</h2><span class="muted" style="font-size:12px">apply from the next game</span></div>
+      <div class="row spread"><h2>Settings</h2><span class="muted" style="font-size:12px">apply from the next game, compute from the next move</span></div>
       <form id="settings-form">
         <label>Checkpoint<select name="model" id="model-select"></select></label>
         <div class="sub" id="model-note" style="font-size:12px"></div>
@@ -168,14 +168,22 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
             <label class="check"><input type="radio" name="mode" value="search"> Search: look ahead with policy + value heads</label>
           </div>
           <div class="grid3" id="search-fields">
-            <label>Max seconds/move<input type="number" name="max_seconds" min="0" max="600" step="0.5"></label>
-            <label>Max positions/move<input type="number" name="max_nodes" min="1" max="1000000" step="100"></label>
-            <label>Exploration (c_puct)<input type="number" name="c_puct" min="0.1" max="20" step="0.1"></label>
+            <label>Max seconds/move<input type="number" name="max_seconds" min="0" max="600" step="any"></label>
+            <label>Max positions/move<input type="number" name="max_nodes" min="1" max="1000000" step="1"></label>
+            <label>Exploration (c_puct)<input type="number" name="c_puct" min="0.1" max="20" step="any"></label>
           </div>
           <div class="grid2">
-            <label>Opening variety: temperature<input type="number" name="temperature" min="0" max="5" step="0.1"></label>
+            <label>Opening variety: temperature<input type="number" name="temperature" min="0" max="5" step="any"></label>
             <label>…for the first N plies<input type="number" name="temperature_plies" min="0" max="400" step="1"></label>
           </div>
+        </fieldset>
+        <fieldset>
+          <legend>Compute: applies from the next move, games in progress included</legend>
+          <div class="grid2">
+            <label>Device<select name="device" id="device-select"></select></label>
+            <label>CPU threads per forward pass<input type="number" name="threads" min="1" max="256" step="1"></label>
+          </div>
+          <div class="muted" style="font-size:12px">The GPU is shared with any training run on this machine. Search gets more positions per move on it; policy-only play hardly needs it.</div>
         </fieldset>
         <fieldset>
           <legend>Which challenges to take</legend>
@@ -194,7 +202,7 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
           <div class="row" id="speeds"></div>
           <div class="grid2">
             <label>Games at once<input type="number" name="max_games" min="1" max="20" step="1"></label>
-            <label>Take a draw when expected score is below<input type="number" name="draw_below" min="0" max="1" step="0.05"></label>
+            <label>Take a draw when expected score is below<input type="number" name="draw_below" min="0" max="1" step="any"></label>
           </div>
           <label>Greeting in the game chat (optional)<input type="text" name="greeting" maxlength="140" autocomplete="off"></label>
         </fieldset>
@@ -212,6 +220,7 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 
   <section class="card">
     <div class="row spread"><h2>Log</h2><span class="muted" style="font-size:12px">also in runs/lichess_bot/bot.log</span></div>
+    <div id="command" class="muted" style="font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; word-break: break-all; margin-bottom: 8px"></div>
     <div id="log"></div>
   </section>
 </main>
@@ -326,7 +335,8 @@ function renderHeader(s) {
   const level = colors[b.status] || "critical";
   $("#status").innerHTML = `<span style="color:var(--${level})" aria-hidden="true">${icon[level]}</span><span>${esc(b.status)}</span>`;
   $("#uptime").textContent = `up ${ago(s.now - b.started_at)}`;
-  $("#device").textContent = `thinking on ${b.device}`;
+  $("#device").textContent = `thinking on ${b.device}${b.device === "cpu" ? `, ${s.settings.threads} threads` : ""}`;
+  $("#command").textContent = b.command ? `started in ${b.cwd} with: ${b.command}` : "";
   const prof = $("#profile");
   if (b.username) { prof.href = b.url || `${b.lichess}/@/${b.username}`; prof.textContent = "Lichess profile ↗"; }
   const problem = $("#problem");
@@ -381,7 +391,7 @@ function gameCard(g) {
         <div class="player ${g.turn === theirs ? "to-move" : ""}"><span>${opp.title ? `<span class="badge">${esc(opp.title)}</span> ` : ""}${esc(opp.name)} <span class="muted">${esc(opp.rating ?? "")}${opp.provisional ? "?" : ""}</span></span>${clk(theirs)}</div>
         <div class="player ${g.turn === mine ? "to-move" : ""}"><span>Us (${mine})${g.thinking ? ' <span class="sub">· thinking…</span>' : ""}</span>${clk(mine)}</div>
       </div>
-      <div class="sub" style="font-size:13px">${esc(shortModel(g.model))} · ${esc(playDesc)}${g.mean_think != null ? ` · ${g.mean_think.toFixed(2)}s per move on average` : ""}</div>
+      <div class="sub" style="font-size:13px">${esc(shortModel(g.model))} · ${esc(playDesc)}${g.mean_think != null ? ` · ${g.mean_think.toFixed(2)}s per move on average` : ""}${Object.keys(g.devices || {}).length ? ` · moves on ${Object.entries(g.devices).map(([d, n]) => `${esc(d)}: ${n}`).join(", ")}` : ""}</div>
       ${last ? `<div>
         <div class="row spread"><span>Last move <b>${esc(last.san)}</b> <span class="muted">${last.seconds.toFixed(2)}s${last.nodes > 1 ? `, ${last.nodes.toLocaleString()} positions, depth ${last.depth}` : ""}</span></span>
           <span>expected score <b class="num">${pct(last.expected_score)}</b></span></div>
@@ -493,7 +503,10 @@ function fillSettings(s) {
   for (const r of f.querySelectorAll("input[name=mode]")) r.checked = r.value === p.mode;
   for (const r of f.querySelectorAll("input[name=accept_mode]")) r.checked = r.value === st.accept_mode;
   for (const k of ["max_seconds", "max_nodes", "c_puct", "temperature", "temperature_plies"]) f.elements[k].value = p[k];
-  for (const k of ["max_games", "draw_below", "greeting"]) f.elements[k].value = st[k];
+  for (const k of ["max_games", "draw_below", "greeting", "threads"]) f.elements[k].value = st[k];
+  const devices = $("#device-select");
+  devices.innerHTML = s.bot.devices.map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join("");
+  devices.value = st.device;
   f.elements.allowed_users.value = st.allowed_users.join(", ");
   for (const k of ["accept_challenges", "allow_bots", "allow_humans", "allow_rated", "allow_casual"]) f.elements[k].checked = st[k];
   $("#speeds").innerHTML = SPEEDS.map((sp) => `<label class="check"><input type="checkbox" name="speed" value="${sp}" ${st.speeds.includes(sp) ? "checked" : ""}> ${sp}</label>`).join("");
@@ -533,6 +546,7 @@ function readSettings() {
     allow_rated: f.elements.allow_rated.checked, allow_casual: f.elements.allow_casual.checked,
     speeds: [...f.querySelectorAll("input[name=speed]:checked")].map((x) => x.value),
     max_games: num("max_games"), draw_below: num("draw_below"), greeting: f.elements.greeting.value,
+    device: f.elements.device.value, threads: num("threads"),
   };
 }
 
@@ -543,7 +557,7 @@ $("#settings-form").addEventListener("submit", async (e) => {
   const msg = $("#settings-msg");
   try {
     await post("/api/settings", readSettings());
-    msg.className = "msg ok"; msg.textContent = "Saved. New games use these.";
+    msg.className = "msg ok"; msg.textContent = "Saved. New games use these; compute changes apply from the next move.";
     await refresh(); fillSettings(state);
   } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }
 });
