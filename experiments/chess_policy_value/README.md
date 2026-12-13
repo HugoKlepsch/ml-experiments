@@ -71,6 +71,14 @@ What a run writes:
   longer time control, so the rating compares checkpoints of this run with each
   other; it isn't a Lichess rating.
 
+## Playing on Lichess
+
+[`lichess_bot/`](lichess_bot/) plays any checkpoint on Lichess through a BOT
+account, either as the policy alone (as the matches here measure it) or with a
+tree search on top, and has a dashboard for choosing checkpoints, sending and
+answering challenges and keeping score. Its README covers setting up the
+account.
+
 ## Speed and size on fatman
 
 Measured on 2026-12-12 (RTX 2080, Ryzen 7 7700X):

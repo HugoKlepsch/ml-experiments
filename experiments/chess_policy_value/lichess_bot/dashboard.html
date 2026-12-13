@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lichess bot</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --raised: #ffffff;
+  --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
+  --accent: #2a78d6; --accent-wash: rgba(42,120,214,0.10);
+  --win: #2a78d6; --draw: #a3a29c; --loss: #e34948;
+  --good: #0ca30c; --warning: #fab219; --critical: #d03b3b; --good-text: #006300;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --raised: #222221;
+    --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+    --accent: #3987e5; --accent-wash: rgba(57,135,229,0.12);
+    --win: #3987e5; --draw: #6b6a65; --loss: #e66767; --good-text: #0ca30c;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19; --raised: #222221;
+  --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+  --accent: #3987e5; --accent-wash: rgba(57,135,229,0.12);
+  --win: #3987e5; --draw: #6b6a65; --loss: #e66767; --good-text: #0ca30c;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+h3 { font-size: 13px; margin: 14px 0 6px; font-weight: 600; color: var(--ink-2); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.muted { color: var(--muted); }
+.sub { color: var(--ink-2); }
+.num { font-variant-numeric: tabular-nums; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.spread { justify-content: space-between; }
+header.card { display: flex; gap: 12px 20px; align-items: center; flex-wrap: wrap; }
+.pill { display: inline-flex; gap: 6px; align-items: center; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--ring); font-size: 13px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+.banner { border-left: 4px solid var(--critical); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.tile .label { color: var(--ink-2); font-size: 13px; }
+.tile .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
+.tile .detail { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.seg { display: flex; gap: 2px; height: 8px; margin-top: 8px; }
+.seg span { border-radius: 999px; min-width: 0; }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+.legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+.games { display: grid; gap: 16px; }
+.game { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 18px; }
+@media (max-width: 760px) { .game { grid-template-columns: minmax(0, 1fr); } }
+.board svg { width: 100%; height: auto; display: block; border-radius: 4px; }
+.players { display: grid; gap: 6px; }
+.player { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; padding: 6px 10px; border-radius: 8px; background: var(--page); }
+.player.to-move { box-shadow: inset 3px 0 0 var(--accent); }
+.clock { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.clock.low { color: var(--critical); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th { text-align: left; font-weight: 500; color: var(--ink-2); border-bottom: 1px solid var(--axis); padding: 4px 8px 4px 0; white-space: nowrap; }
+td { border-bottom: 1px solid var(--grid); padding: 4px 8px 4px 0; vertical-align: top; }
+td.r, th.r { text-align: right; }
+.scroll { overflow-x: auto; }
+.moves { font-size: 13px; color: var(--ink-2); max-height: 4.4em; overflow-y: auto; }
+.chart { position: relative; }
+.chart svg { display: block; overflow: visible; }
+.tip { position: absolute; pointer-events: none; background: var(--raised); border: 1px solid var(--ring); border-radius: 6px; padding: 3px 8px; font-size: 12px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.12); display: none; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; align-items: start; }
+@media (max-width: 420px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+form { display: grid; gap: 10px; }
+label { display: grid; gap: 3px; font-size: 13px; color: var(--ink-2); }
+label.check { display: flex; gap: 6px; align-items: center; color: var(--ink); }
+fieldset { border: 1px solid var(--grid); border-radius: 8px; padding: 8px 12px 12px; margin: 0; display: grid; gap: 8px; min-width: 0; }
+legend { color: var(--ink-2); font-size: 12px; padding: 0 4px; }
+input, select, button { font: inherit; color: var(--ink); }
+input[type=text], input[type=number], select { background: var(--raised); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 8px; width: 100%; min-width: 0; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px 12px; }
+button { background: var(--raised); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button:hover { border-color: var(--ink-2); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger:hover { border-color: var(--critical); color: var(--critical); }
+.msg { font-size: 13px; min-height: 1.3em; }
+.msg.err { color: var(--critical); }
+.msg.ok { color: var(--good-text); }
+.list { display: grid; gap: 6px; }
+.item { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; background: var(--page); border-radius: 8px; flex-wrap: wrap; }
+#log { font: 12px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; max-height: 260px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; color: var(--ink-2); }
+#log .warning { color: var(--ink); } #log .error { color: var(--critical); }
+.badge { font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--axis); color: var(--ink-2); }
+.result-1 { color: var(--good-text); font-weight: 600; } .result-0 { color: var(--critical); font-weight: 600; }
+.empty { color: var(--muted); font-size: 13px; }
+details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header class="card">
+    <h1 id="botname">Lichess bot</h1>
+    <span id="status" class="pill"><span class="dot"></span><span>starting</span></span>
+    <span class="sub" id="uptime"></span>
+    <span class="sub" id="device"></span>
+    <span style="flex:1"></span>
+    <a id="profile" target="_blank" rel="noopener"></a>
+  </header>
+  <div id="problem" class="card banner" hidden></div>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section>
+    <div class="games" id="games"></div>
+  </section>
+
+  <section class="cols">
+    <div class="card">
+      <h2>Challenge someone</h2>
+      <form id="challenge-form">
+        <label>Lichess username<input type="text" name="username" required autocomplete="off" placeholder="your friend's bot"></label>
+        <div class="grid2">
+          <label>Time control
+            <select name="tc">
+              <option value="1+0">1+0 bullet</option><option value="2+1">2+1 bullet</option>
+              <option value="3+0">3+0 blitz</option><option value="3+2" selected>3+2 blitz</option>
+              <option value="5+0">5+0 blitz</option><option value="5+3">5+3 blitz</option>
+              <option value="10+0">10+0 rapid</option><option value="10+5">10+5 rapid</option>
+              <option value="15+10">15+10 rapid</option><option value="30+0">30+0 classical</option>
+              <option value="d1">1 day per move</option><option value="custom">Custom…</option>
+            </select>
+          </label>
+          <label>Our colour
+            <select name="color"><option value="random">Random</option><option value="white">White</option><option value="black">Black</option></select>
+          </label>
+        </div>
+        <div class="grid2" id="custom-tc" hidden>
+          <label>Minutes<input type="number" name="minutes" min="0" max="180" step="0.25" value="3"></label>
+          <label>Increment (s)<input type="number" name="increment" min="0" max="60" step="1" value="2"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="rated"> Rated</label>
+        <div class="row"><button class="primary" type="submit">Send challenge</button><span class="msg" id="challenge-msg"></span></div>
+      </form>
+      <h3>Waiting for an answer</h3>
+      <div class="list" id="outgoing"></div>
+      <h3>Challenges to us</h3>
+      <div class="list" id="incoming"></div>
+    </div>
+
+    <div class="card">
+      <div class="row spread"><h2>Settings</h2><span class="muted" style="font-size:12px">apply from the next game</span></div>
+      <form id="settings-form">
+        <label>Checkpoint<select name="model" id="model-select"></select></label>
+        <div class="sub" id="model-note" style="font-size:12px"></div>
+        <fieldset>
+          <legend>How it picks a move</legend>
+          <div class="row">
+            <label class="check"><input type="radio" name="mode" value="policy"> Policy only: the network's top move, instant</label>
+            <label class="check"><input type="radio" name="mode" value="search"> Search: look ahead with policy + value heads</label>
+          </div>
+          <div class="grid3" id="search-fields">
+            <label>Max seconds/move<input type="number" name="max_seconds" min="0" max="600" step="0.5"></label>
+            <label>Max positions/move<input type="number" name="max_nodes" min="1" max="1000000" step="100"></label>
+            <label>Exploration (c_puct)<input type="number" name="c_puct" min="0.1" max="20" step="0.1"></label>
+          </div>
+          <div class="grid2">
+            <label>Opening variety: temperature<input type="number" name="temperature" min="0" max="5" step="0.1"></label>
+            <label>…for the first N plies<input type="number" name="temperature_plies" min="0" max="400" step="1"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Which challenges to take</legend>
+          <div class="row">
+            <label class="check"><input type="checkbox" name="accept_challenges"> Accept challenges</label>
+            <label class="check"><input type="radio" name="accept_mode" value="auto"> automatically</label>
+            <label class="check"><input type="radio" name="accept_mode" value="manual"> after I click</label>
+          </div>
+          <label>Only from these users (comma-separated; empty = anyone)<input type="text" name="allowed_users" autocomplete="off"></label>
+          <div class="row">
+            <label class="check"><input type="checkbox" name="allow_bots"> Bots</label>
+            <label class="check"><input type="checkbox" name="allow_humans"> Humans</label>
+            <label class="check"><input type="checkbox" name="allow_rated"> Rated</label>
+            <label class="check"><input type="checkbox" name="allow_casual"> Casual</label>
+          </div>
+          <div class="row" id="speeds"></div>
+          <div class="grid2">
+            <label>Games at once<input type="number" name="max_games" min="1" max="20" step="1"></label>
+            <label>Take a draw when expected score is below<input type="number" name="draw_below" min="0" max="1" step="0.05"></label>
+          </div>
+          <label>Greeting in the game chat (optional)<input type="text" name="greeting" maxlength="140" autocomplete="off"></label>
+        </fieldset>
+        <div class="row"><button class="primary" type="submit">Save settings</button><button type="button" id="settings-reset">Undo changes</button><span class="msg" id="settings-msg"></span></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Record</h2>
+    <div class="cols" id="record"></div>
+    <h3>Recent games</h3>
+    <div class="scroll"><table id="recent"></table></div>
+  </section>
+
+  <section class="card">
+    <div class="row spread"><h2>Log</h2><span class="muted" style="font-size:12px">also in runs/lichess_bot/bot.log</span></div>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const SPEEDS = ["bullet", "blitz", "rapid", "classical", "correspondence"];
+let state = null, offset = 0, settingsDirty = false, settingsLoaded = false;
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (x) => x == null ? "–" : `${Math.round(x * 100)}%`;
+
+async function post(url, body = {}) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+function ago(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+}
+
+function clock(ms) {
+  if (ms == null) return "–";
+  const t = Math.max(0, ms) / 1000;
+  if (t >= 3600) return `${Math.floor(t / 3600)}:${String(Math.floor(t % 3600 / 60)).padStart(2, "0")}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  if (t < 20) return `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+  return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+}
+
+function wdlBar(w, d, l, labels) {
+  const total = w + d + l;
+  if (!total) return "";
+  const part = (v, c, name) => v > 0 ? `<span style="flex:${v};background:var(--${c})" title="${name}: ${labels ? v : pct(v / total)}"></span>` : "";
+  return `<div class="seg" role="img" aria-label="won ${w}, drawn ${d}, lost ${l}">${part(w, "win", "Win")}${part(d, "draw", "Draw")}${part(l, "loss", "Loss")}</div>`;
+}
+
+function legend(items) {
+  return `<div class="legend">${items.map(([c, text]) => `<span><i style="background:var(--${c})"></i>${text}</span>`).join("")}</div>`;
+}
+
+// Our expected score after each of our moves: one series, 0..1, with 50% as the reference line.
+// Drawn at the container's own pixel width so the text stays at 11px whatever the card's size.
+function drawChart(el, evals) {
+  const W = Math.max(240, Math.round(el.clientWidth || 340)), H = 112, L = 38, R = 10, T = 8, B = 22;
+  if (!el._evals) chartSizes.observe(el);
+  el._evals = evals;
+  el._drawnWidth = el.clientWidth;
+  const maxPly = Math.max(20, ...evals.map((e) => e[0]));
+  const x = (p) => L + (p / maxPly) * (W - L - R);
+  const y = (v) => T + (1 - v) * (H - T - B);
+  const grid = [0, 0.5, 1].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(${v === 0.5 ? "--axis" : "--grid"})" stroke-width="1"/>
+    <text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${v * 100}%</text>`).join("");
+  const ticks = [0, Math.round(maxPly / 2), maxPly].map((p, i) => `<text x="${x(p)}" y="${H - 5}" text-anchor="${["start", "middle", "end"][i]}" font-size="11" fill="var(--muted)">ply ${p}</text>`).join("");
+  let marks = "";
+  if (evals.length) {
+    const pts = evals.map((e) => `${x(e[0]).toFixed(1)},${y(e[1]).toFixed(1)}`).join(" ");
+    const last = evals[evals.length - 1];
+    marks = `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>`;
+  }
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Our expected score after each of our moves">${grid}${ticks}${marks}
+    <line class="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--axis)" stroke-width="1" visibility="hidden"/>
+    <rect x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/></svg><div class="tip"></div>`;
+  if (!evals.length) return;
+  const svg = $("svg", el), tip = $(".tip", el), cross = $(".cross", el);
+  svg.addEventListener("mousemove", (ev) => {
+    const box = svg.getBoundingClientRect();
+    const ply = (ev.clientX - box.left - L) / (W - L - R) * maxPly;
+    let best = evals[0];
+    for (const e of evals) if (Math.abs(e[0] - ply) < Math.abs(best[0] - ply)) best = e;
+    const cx = x(best[0]);
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+    tip.style.display = "block";
+    tip.innerHTML = `move ${Math.floor(best[0] / 2) + 1}: <b>${pct(best[1])}</b> expected`;
+    tip.style.left = `${Math.min(Math.max(0, cx - tip.offsetWidth / 2), W - tip.offsetWidth)}px`;
+    tip.style.top = `${Math.max(0, y(best[1]) - 34)}px`;
+  });
+  svg.addEventListener("mouseleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+}
+
+// Redraw a chart whenever its box changes width (window resize, layout change).
+const chartSizes = new ResizeObserver((entries) => {
+  for (const entry of entries) {
+    const el = entry.target;
+    if (el._evals && Math.abs(el.clientWidth - el._drawnWidth) > 1) drawChart(el, el._evals);
+  }
+});
+
+function modelLabel(c) {
+  const bits = [];
+  if (c.positions_m != null) bits.push(`${c.positions_m >= 1000 ? (c.positions_m / 1000).toFixed(2) + "B" : Math.round(c.positions_m) + "M"} positions`);
+  if (c.accuracy != null) bits.push(`${(c.accuracy * 100).toFixed(1)}% move match`);
+  for (const [log, [r, ci]] of Object.entries(c.ratings || {})) bits.push(`${log === "matches" ? "ladder" : log} ${r}${ci ? "±" + ci : ""}`);
+  return `${c.name}${bits.length ? " — " + bits.join(" · ") : ""}`;
+}
+
+function shortModel(id) { return String(id || "").split("/").pop().replace(/^model-0*/, "").replace(/\.pt$/, "") || "?"; }
+
+function renderHeader(s) {
+  const b = s.bot;
+  $("#botname").innerHTML = b.username ? `${b.title ? `<span class="badge">${esc(b.title)}</span> ` : ""}${esc(b.username)}` : "Lichess bot";
+  document.title = b.username ? `${b.username} · bot` : "Lichess bot";
+  const colors = { online: "good", connecting: "warning", reconnecting: "warning", "rate limited": "warning", starting: "warning" };
+  const icon = { good: "●", warning: "◐", critical: "✕" };
+  const level = colors[b.status] || "critical";
+  $("#status").innerHTML = `<span style="color:var(--${level})" aria-hidden="true">${icon[level]}</span><span>${esc(b.status)}</span>`;
+  $("#uptime").textContent = `up ${ago(s.now - b.started_at)}`;
+  $("#device").textContent = `thinking on ${b.device}`;
+  const prof = $("#profile");
+  if (b.username) { prof.href = b.url || `${b.lichess}/@/${b.username}`; prof.textContent = "Lichess profile ↗"; }
+  const problem = $("#problem");
+  problem.hidden = !b.problem;
+  problem.textContent = b.problem || "";
+}
+
+function renderTiles(s) {
+  const t = s.stats.totals, b = s.bot;
+  const ratings = Object.entries(b.perfs).map(([k, p]) => `<div class="tile card"><div class="label">${esc(k[0].toUpperCase() + k.slice(1))} rating</div>
+    <div class="value num">${p.rating}${p.prov ? "?" : ""}</div><div class="detail">${p.games} games on Lichess</div></div>`).join("");
+  $("#tiles").innerHTML = `
+    <div class="tile card"><div class="label">Games played</div><div class="value num">${t.games}</div>
+      <div class="detail">${t.aborted ? `${t.aborted} aborted, not counted` : "since the record began"}</div></div>
+    <div class="tile card"><div class="label">Score</div><div class="value num">${t.score == null ? "–" : pct(t.score)}</div>
+      ${wdlBar(t.wins, t.draws, t.losses, true)}
+      ${legend([["win", `Won ${t.wins}`], ["draw", `Drawn ${t.draws}`], ["loss", `Lost ${t.losses}`]])}</div>
+    <div class="tile card"><div class="label">Playing now</div><div class="value num">${s.games.length}<span class="sub" style="font-size:15px;font-weight:400"> / ${s.settings.max_games}</span></div>
+      <div class="detail">${s.settings.accept_challenges ? (s.settings.accept_mode === "manual" ? "accepting after a click" : "accepting challenges") : "not accepting challenges"}</div></div>
+    ${ratings}`;
+}
+
+function topMoves(last) {
+  if (!last || !last.top) return "";
+  const search = last.top[0] && last.top[0].share != null;
+  const rows = last.top.map((m) => `<tr><td>${esc(m.san)}</td><td class="r num">${pct(m.prior)}</td>${search ? `<td class="r num">${pct(m.share)}</td><td class="r num">${m.q == null ? "–" : pct((m.q + 1) / 2)}</td>` : ""}</tr>`).join("");
+  return `<table><tr><th>Candidate</th><th class="r">Policy</th>${search ? `<th class="r">Visits</th><th class="r">Value</th>` : ""}</tr>${rows}</table>`;
+}
+
+function gameCard(g) {
+  const serverNow = Date.now() / 1000 - offset;
+  const opp = g.opponent || {};
+  const mine = g.color || "white", theirs = mine === "white" ? "black" : "white";
+  const running = g.status === "started" && g.moves.length >= 2;
+  const ms = (side) => {
+    if (!g.times || g.times[side[0] + "time"] == null) return null;
+    let v = g.times[side[0] + "time"];
+    if (running && g.turn === side) v -= (serverNow - g.times_at) * 1000;
+    return v;
+  };
+  const clk = (side) => g.clock ? `<span class="clock ${ms(side) != null && ms(side) < 10000 ? "low" : ""}" data-game="${esc(g.id)}" data-side="${side}">${clock(ms(side))}</span>` : `<span class="muted">correspondence</span>`;
+  const last = g.last;
+  const wdl = last ? last.wdl : null;
+  const play = g.play || {};
+  const playDesc = play.mode === "search" ? `search, up to ${play.max_seconds}s / ${play.max_nodes.toLocaleString()} positions` : "policy only";
+  const moveList = g.moves.map((m, i) => (i % 2 === 0 ? `${i / 2 + 1}. ` : "") + esc(m)).join(" ");
+  return `<div class="board">${g.svg}</div>
+    <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;min-width:0">
+      <div class="row spread"><a href="${esc(g.url)}" target="_blank" rel="noopener"><b>${esc(g.speed)}</b> ${g.rated ? "rated" : "casual"} · ${esc(g.id)} ↗</a>
+        <span class="row"><button class="danger" data-act="abort" data-id="${esc(g.id)}">Abort</button><button class="danger" data-act="resign" data-id="${esc(g.id)}">Resign</button></span></div>
+      <div class="players">
+        <div class="player ${g.turn === theirs ? "to-move" : ""}"><span>${opp.title ? `<span class="badge">${esc(opp.title)}</span> ` : ""}${esc(opp.name)} <span class="muted">${esc(opp.rating ?? "")}${opp.provisional ? "?" : ""}</span></span>${clk(theirs)}</div>
+        <div class="player ${g.turn === mine ? "to-move" : ""}"><span>Us (${mine})${g.thinking ? ' <span class="sub">· thinking…</span>' : ""}</span>${clk(mine)}</div>
+      </div>
+      <div class="sub" style="font-size:13px">${esc(shortModel(g.model))} · ${esc(playDesc)}${g.mean_think != null ? ` · ${g.mean_think.toFixed(2)}s per move on average` : ""}</div>
+      ${last ? `<div>
+        <div class="row spread"><span>Last move <b>${esc(last.san)}</b> <span class="muted">${last.seconds.toFixed(2)}s${last.nodes > 1 ? `, ${last.nodes.toLocaleString()} positions, depth ${last.depth}` : ""}</span></span>
+          <span>expected score <b class="num">${pct(last.expected_score)}</b></span></div>
+        ${wdlBar(wdl[0], wdl[1], wdl[2], false)}
+        ${legend([["win", `Win ${pct(wdl[0])}`], ["draw", `Draw ${pct(wdl[1])}`], ["loss", `Loss ${pct(wdl[2])}`]])}
+        <div class="muted" style="font-size:12px;margin-top:2px">the value head's view before that move</div></div>
+        <div class="scroll">${topMoves(last)}</div>` : `<div class="muted">No move from us yet.</div>`}
+      <div><div class="sub" style="font-size:13px;margin-bottom:4px">Our expected score, by ply</div><div class="chart"></div></div>
+      <div class="moves">${moveList || "<span class='muted'>no moves yet</span>"}</div>
+      ${g.chat.length ? `<details><summary>Chat (${g.chat.length})</summary>${g.chat.map((c) => `<div><b>${esc(c.user)}</b>: ${esc(c.text)}</div>`).join("")}</details>` : ""}
+    </div>`;
+}
+
+// Each card is rebuilt only when its game changes, so hovering the chart or an open chat survives the polling.
+const cardKeys = new Map();
+function renderGames(s) {
+  const el = $("#games");
+  const empty = $(".empty", el);
+  if (!s.games.length) {
+    cardKeys.clear();
+    if (!empty) el.innerHTML = `<div class="card empty">No game in progress. Challenge someone below, or wait for a challenge.</div>`;
+    return;
+  }
+  if (empty) empty.remove();
+  const ids = new Set(s.games.map((g) => g.id));
+  for (const card of [...el.querySelectorAll(".game")]) if (!ids.has(card.dataset.id)) { card.remove(); cardKeys.delete(card.dataset.id); }
+  for (const g of s.games) {
+    const key = JSON.stringify([g.fen, g.status, g.thinking, g.last, g.evals.length, g.chat.length, g.model, g.color, g.times]);
+    let card = [...el.querySelectorAll(".game")].find((c) => c.dataset.id === g.id);
+    if (card && cardKeys.get(g.id) === key) continue;
+    const chatOpen = card?.querySelector("details")?.open;
+    if (!card) { card = document.createElement("div"); card.className = "card game"; card.dataset.id = g.id; el.appendChild(card); }
+    card.innerHTML = gameCard(g);
+    cardKeys.set(g.id, key);
+    if (chatOpen) card.querySelector("details").open = true;
+    drawChart($(".chart", card), g.evals);
+    const moves = $(".moves", card); moves.scrollTop = moves.scrollHeight;
+  }
+}
+
+function tickClocks() {
+  if (!state) return;
+  const serverNow = Date.now() / 1000 - offset;
+  for (const span of document.querySelectorAll(".clock[data-game]")) {
+    const g = state.games.find((x) => x.id === span.dataset.game);
+    if (!g || !g.times) continue;
+    const side = span.dataset.side;
+    let v = g.times[side[0] + "time"];
+    if (v == null) continue;
+    if (g.status === "started" && g.moves.length >= 2 && g.turn === side) v -= (serverNow - g.times_at) * 1000;
+    span.textContent = clock(v);
+    span.classList.toggle("low", v < 10000);
+  }
+}
+
+function describeChallenge(c, outgoing) {
+  const who = outgoing ? c.destUser : c.challenger;
+  const tc = c.timeControl && c.timeControl.show ? c.timeControl.show : c.speed;
+  return `${esc(who ? who.name : "open challenge")} <span class="muted">${esc(who && who.rating ? who.rating : "")}</span> · ${esc(tc)} ${c.rated ? "rated" : "casual"} · ${esc(c.color === "random" ? "random colour" : (outgoing ? `we play ${c.color}` : `they play ${c.color}`))}`;
+}
+
+function renderChallenges(s) {
+  $("#outgoing").innerHTML = s.outgoing.length ? s.outgoing.map((c) => `<div class="item"><span>${describeChallenge(c, true)}</span>
+    <button data-act="cancel" data-id="${esc(c.id)}">Cancel</button></div>`).join("") : `<div class="empty">None.</div>`;
+  $("#incoming").innerHTML = s.incoming.length ? s.incoming.map((c) => `<div class="item"><span>${describeChallenge(c, false)}</span>
+    <span class="row"><button class="primary" data-act="accept" data-id="${esc(c.id)}">Accept</button><button data-act="decline" data-id="${esc(c.id)}">Decline</button></span></div>`).join("")
+    : `<div class="empty">${s.settings.accept_mode === "manual" ? "None waiting." : "Accepted or declined automatically, by the settings."}</div>`;
+}
+
+function statTable(title, rows, keyName, fmt = (k) => esc(k)) {
+  if (!rows.length) return "";
+  return `<div><h3>${title}</h3><div class="scroll"><table><tr><th>${keyName}</th><th class="r">Games</th><th class="r">W</th><th class="r">D</th><th class="r">L</th><th class="r">Score</th><th style="width:30%"></th></tr>
+    ${rows.map((r) => `<tr><td>${fmt(r.key)}</td><td class="r num">${r.games}</td><td class="r num">${r.wins}</td><td class="r num">${r.draws}</td><td class="r num">${r.losses}</td><td class="r num">${pct(r.score)}</td><td>${wdlBar(r.wins, r.draws, r.losses, true)}</td></tr>`).join("")}</table></div></div>`;
+}
+
+function renderRecord(s) {
+  const st = s.stats;
+  $("#record").innerHTML = (statTable("By opponent", st.by_opponent, "Opponent") +
+    statTable("By checkpoint and mode", st.by_model, "Checkpoint · mode", (k) => esc(k.replace(/^.*\//, "").replace(/^model-0*/, "").replace(/\.pt/, ""))) +
+    statTable("By speed", st.by_speed, "Speed")) || `<div class="empty">No finished games yet.</div>`;
+  const results = { 1: ["Won", "result-1"], 0.5: ["Drawn", ""], 0: ["Lost", "result-0"] };
+  $("#recent").innerHTML = s.recent.length ? `<tr><th>Ended</th><th>Result</th><th>Opponent</th><th>Us</th><th>Speed</th><th>How</th><th class="r">Moves</th><th class="r">Rating</th><th>Checkpoint · mode</th></tr>` +
+    s.recent.map((r) => {
+      const [text, cls] = r.score == null ? ["Aborted", "muted"] : results[r.score];
+      const diff = r.rating_diff == null ? "" : `${r.rating_diff > 0 ? "+" : ""}${r.rating_diff}`;
+      return `<tr><td class="muted">${ago(s.now - r.ended)} ago</td><td class="${cls}"><a href="${esc(r.url)}" target="_blank" rel="noopener" style="color:inherit">${text}</a></td>
+        <td>${esc(r.opponent.name)} <span class="muted">${esc(r.opponent.rating ?? "")}</span></td><td>${esc(r.color)}</td><td>${esc(r.speed)}${r.rated ? "" : " <span class='muted'>casual</span>"}</td>
+        <td class="sub">${esc(r.status)}</td><td class="r num">${Math.ceil(r.plies / 2)}</td><td class="r num">${diff}</td><td class="sub">${esc(shortModel(r.model))} · ${esc(r.play ? r.play.mode : "")}</td></tr>`;
+    }).join("") : `<tr><td class="empty">Nothing yet.</td></tr>`;
+}
+
+function renderLog(s) {
+  const el = $("#log");
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+  el.innerHTML = s.log.map((l) => `<div class="${esc(l.level)}">${new Date(l.t * 1000).toLocaleTimeString()}  ${esc(l.msg)}</div>`).join("");
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+// Settings form: filled from the server on first load and after saving; left alone while being edited.
+function fillSettings(s) {
+  const f = $("#settings-form"), st = s.settings, p = st.play;
+  const select = $("#model-select");
+  const runs = {};
+  for (const c of s.checkpoints) (runs[c.run] = runs[c.run] || []).push(c);
+  select.innerHTML = `<option value="latest">Newest checkpoint at the start of each game</option>` +
+    Object.entries(runs).map(([run, cs]) => `<optgroup label="${esc(run)}">${cs.slice().reverse().map((c) => `<option value="${esc(c.id)}">${esc(modelLabel(c))}</option>`).join("")}</optgroup>`).join("");
+  select.value = st.model;
+  if (select.value !== st.model) select.value = "latest";
+  for (const r of f.querySelectorAll("input[name=mode]")) r.checked = r.value === p.mode;
+  for (const r of f.querySelectorAll("input[name=accept_mode]")) r.checked = r.value === st.accept_mode;
+  for (const k of ["max_seconds", "max_nodes", "c_puct", "temperature", "temperature_plies"]) f.elements[k].value = p[k];
+  for (const k of ["max_games", "draw_below", "greeting"]) f.elements[k].value = st[k];
+  f.elements.allowed_users.value = st.allowed_users.join(", ");
+  for (const k of ["accept_challenges", "allow_bots", "allow_humans", "allow_rated", "allow_casual"]) f.elements[k].checked = st[k];
+  $("#speeds").innerHTML = SPEEDS.map((sp) => `<label class="check"><input type="checkbox" name="speed" value="${sp}" ${st.speeds.includes(sp) ? "checked" : ""}> ${sp}</label>`).join("");
+  syncSearchFields();
+  noteModel();
+  settingsDirty = false;
+  settingsLoaded = true;
+}
+
+function syncSearchFields() {
+  const search = $("#settings-form").querySelector("input[name=mode]:checked")?.value === "search";
+  for (const i of $("#search-fields").querySelectorAll("input")) i.disabled = !search;
+}
+
+function noteModel() {
+  if (!state) return;
+  const id = $("#model-select").value;
+  const latest = state.checkpoints.reduce((a, c) => (!a || c.mtime > a.mtime ? c : a), null);
+  const c = id === "latest" ? latest : state.checkpoints.find((x) => x.id === id);
+  $("#model-note").textContent = c ? `${id === "latest" ? "Right now that's " : ""}${c.run}/${c.name}. "Ladder" is the Stockfish-ladder rating from match.py (policy-only play; comparable between checkpoints, not a Lichess rating).`
+    : "No checkpoints found yet.";
+}
+
+function readSettings() {
+  const f = $("#settings-form"), num = (k) => Number(f.elements[k].value);
+  return {
+    model: f.elements.model.value,
+    play: {
+      mode: f.querySelector("input[name=mode]:checked")?.value || "policy",
+      max_seconds: num("max_seconds"), max_nodes: num("max_nodes"), c_puct: num("c_puct"),
+      temperature: num("temperature"), temperature_plies: num("temperature_plies"),
+    },
+    accept_challenges: f.elements.accept_challenges.checked,
+    accept_mode: f.querySelector("input[name=accept_mode]:checked")?.value || "auto",
+    allowed_users: f.elements.allowed_users.value.split(",").map((x) => x.trim()).filter(Boolean),
+    allow_bots: f.elements.allow_bots.checked, allow_humans: f.elements.allow_humans.checked,
+    allow_rated: f.elements.allow_rated.checked, allow_casual: f.elements.allow_casual.checked,
+    speeds: [...f.querySelectorAll("input[name=speed]:checked")].map((x) => x.value),
+    max_games: num("max_games"), draw_below: num("draw_below"), greeting: f.elements.greeting.value,
+  };
+}
+
+$("#settings-form").addEventListener("input", (e) => { settingsDirty = true; if (e.target.name === "mode") syncSearchFields(); if (e.target.name === "model") noteModel(); });
+$("#settings-reset").addEventListener("click", () => { if (state) fillSettings(state); $("#settings-msg").textContent = ""; });
+$("#settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("#settings-msg");
+  try {
+    await post("/api/settings", readSettings());
+    msg.className = "msg ok"; msg.textContent = "Saved. New games use these.";
+    await refresh(); fillSettings(state);
+  } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }
+});
+
+$("#challenge-form").elements.tc.addEventListener("change", (e) => { $("#custom-tc").hidden = e.target.value !== "custom"; });
+$("#challenge-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $("#challenge-msg");
+  const body = { username: f.elements.username.value.trim(), color: f.elements.color.value, rated: f.elements.rated.checked };
+  const tc = f.elements.tc.value;
+  if (tc === "d1") body.days = 1;
+  else if (tc === "custom") { body.minutes = Number(f.elements.minutes.value); body.increment = Number(f.elements.increment.value); }
+  else { const [m, i] = tc.split("+").map(Number); body.minutes = m; body.increment = i; }
+  try {
+    await post("/api/challenge", body);
+    msg.className = "msg ok"; msg.textContent = `Sent to ${body.username}.`;
+    refresh();
+  } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }
+});
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const { act, id } = b.dataset;
+  if ((act === "resign" || act === "abort") && !confirm(`${act[0].toUpperCase() + act.slice(1)} game ${id}?`)) return;
+  const url = act === "resign" || act === "abort" ? `/api/game/${id}/${act}` : `/api/challenge/${id}/${act}`;
+  b.disabled = true;
+  try { await post(url); } catch (err) { alert(err.message); }
+  b.disabled = false;
+  refresh();
+});
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    const s = await r.json();
+    offset = Date.now() / 1000 - s.now;
+    state = s;
+    renderHeader(s); renderTiles(s); renderGames(s); renderChallenges(s); renderRecord(s); renderLog(s);
+    if (!settingsLoaded || (!settingsDirty && document.activeElement?.form?.id !== "settings-form")) fillSettings(s);
+  } catch (err) {
+    $("#status").innerHTML = `<span style="color:var(--critical)" aria-hidden="true">✕</span><span>dashboard can't reach the bot</span>`;
+  }
+}
+
+refresh();
+setInterval(refresh, 1000);
+setInterval(tickClocks, 100);
+</script>
+</body>
+</html>

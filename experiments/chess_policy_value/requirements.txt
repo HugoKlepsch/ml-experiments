@@ -1,7 +1,9 @@
 # chess (python-chess) for move generation, SAN parsing and driving Stockfish over
-# UCI; numpy for the preprocessed shards; torch for the network.
+# UCI; numpy for the preprocessed shards; torch for the network; aiohttp for the
+# Lichess bot (its API streams and its dashboard).
 # Preprocessing also needs the zstd command-line tool, and matches need a
 # stockfish binary on PATH (both system packages).
 chess>=1.11
 numpy>=2.0
 torch>=2.9
+aiohttp>=3.11

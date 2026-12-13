@@ -1,0 +1,233 @@
+import asyncio
+import json
+import logging
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from chess_policy_value.lichess_bot.bot import Bot, Settings, challenge_verdict, summarize, updated_settings
+from chess_policy_value.lichess_bot.dashboard import host_allowed, make_app
+from chess_policy_value.lichess_bot.engine import ModelCache
+from chess_policy_value.lichess_bot.lichess import Lichess
+from chess_policy_value.lichess_bot.tests.fake_lichess import FakeLichess
+from chess_policy_value.model import ChessNet, save_model
+
+logging.getLogger("chess_policy_value").setLevel(logging.WARNING)
+
+
+def challenge(**over) -> dict:
+    ch = {"id": "c1", "variant": {"key": "standard"}, "speed": "blitz", "rated": False,
+          "challenger": {"id": "friend", "name": "Friend", "title": "BOT"}, "timeControl": {"type": "clock"}}
+    ch.update(over)
+    return ch
+
+
+class VerdictTest(unittest.TestCase):
+    def test_accepts_by_default(self):
+        self.assertIsNone(challenge_verdict(challenge(), Settings(), busy=0))
+
+    def test_reasons(self):
+        s = Settings(speeds=["blitz", "rapid"], allow_rated=False, allow_humans=False, max_games=1)
+        self.assertEqual(challenge_verdict(challenge(variant={"key": "chess960"}), s, 0), "standard")
+        self.assertEqual(challenge_verdict(challenge(speed="bullet"), s, 0), "tooFast")
+        self.assertEqual(challenge_verdict(challenge(speed="classical"), s, 0), "tooSlow")
+        self.assertEqual(challenge_verdict(challenge(rated=True), s, 0), "casual")
+        self.assertEqual(challenge_verdict(challenge(challenger={"id": "h", "name": "H"}), s, 0), "onlyBot")
+        self.assertEqual(challenge_verdict(challenge(), s, busy=1), "later")
+        self.assertEqual(challenge_verdict(challenge(), Settings(accept_challenges=False), 0), "later")
+
+    def test_allow_list(self):
+        s = Settings(allowed_users=["Friend"])
+        self.assertIsNone(challenge_verdict(challenge(), s, 0))
+        self.assertEqual(challenge_verdict(challenge(challenger={"id": "other", "name": "Other", "title": "BOT"}), s, 0),
+                         "generic")
+
+
+class SettingsTest(unittest.TestCase):
+    def test_patch(self):
+        s = updated_settings(Settings(), {"play": {"mode": "search", "max_seconds": 5}, "max_games": 3,
+                                          "allowed_users": [" a ", ""], "model": "run/model-1.0M.pt"},
+                             {"run/model-1.0M.pt"})
+        self.assertEqual((s.play.mode, s.play.max_seconds, s.max_games, s.allowed_users, s.model),
+                         ("search", 5.0, 3, ["a"], "run/model-1.0M.pt"))
+
+    def test_rejects(self):
+        for patch in [{"play": {"mode": "mcts"}}, {"max_games": 0}, {"max_games": 1.5}, {"max_games": True},
+                      {"speeds": ["blitz", "hyper"]}, {"model": "nope.pt"}, {"colour": "white"},
+                      {"accept_challenges": "yes"}, {"greeting": "x" * 141}, {"play": {"depth": 3}}]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                updated_settings(Settings(), patch, set())
+
+
+class SummaryTest(unittest.TestCase):
+    def test_counts(self):
+        def rec(score, name="Friend", model="m1"):
+            return {"score": score, "opponent": {"name": name}, "model": model, "play": {"mode": "policy"},
+                    "speed": "blitz"}
+        stats = summarize([rec(1), rec(0.5), rec(0), rec(1, "Other"), rec(None)])
+        self.assertEqual(stats["totals"], {"games": 4, "wins": 2, "draws": 1, "losses": 1, "score": 0.625,
+                                           "aborted": 1})
+        self.assertEqual(stats["by_opponent"][0]["key"], "Friend")
+        self.assertEqual(stats["by_opponent"][0]["games"], 3)
+
+
+def test_runs(tmp: Path) -> Path:
+    runs = tmp / "runs"
+    (runs / "run1").mkdir(parents=True)
+    save_model(ChessNet(blocks=1, channels=8), runs / "run1" / "model-00001.0M.pt")
+    return runs
+
+
+async def until(condition, timeout: float = 10.0, what: str = "condition"):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        await asyncio.sleep(0.02)
+
+
+class BotTest(unittest.IsolatedAsyncioTestCase):
+    async def start(self, fake: FakeLichess, **settings):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.server = TestServer(fake.app())
+        await self.server.start_server()
+        self.addAsyncCleanup(self.server.close)
+        self.lichess = Lichess("token", str(self.server.make_url("")))
+        await self.lichess.__aenter__()
+        self.addAsyncCleanup(self.lichess.__aexit__, None, None, None)
+        self.bot = Bot(self.lichess, ModelCache(test_runs(tmp)), tmp / "state")
+        self.bot.settings = updated_settings(self.bot.settings, settings, set())
+        self.task = asyncio.create_task(self.bot.run())
+
+        async def stop():
+            self.task.cancel()
+            for g in list(self.bot.games.values()):
+                g.task.cancel()
+            await asyncio.gather(self.task, *(g.task for g in self.bot.games.values()), return_exceptions=True)
+            self.bot.pool.shutdown()
+        self.addAsyncCleanup(stop)
+        await until(lambda: self.bot.status == "online" or fake.events.qsize() == 0 and self.bot.account, what="online")
+
+    async def test_accepts_plays_and_records_a_game(self):
+        fake = FakeLichess(resign_after=6)  # resigns at its first turn with 6+ plies on the board
+        await self.start(fake, greeting="good luck")
+        cid = fake.challenge("Friend", color="black")  # the friend plays black, so we move first
+        await until(lambda: len(self.bot.records) == 1, what="the game to finish")
+        record = self.bot.records[0]
+        self.assertEqual(record["id"], cid)
+        self.assertEqual((record["color"], record["score"], record["status"], record["plies"]), ("white", 1.0, "resign", 7))
+        self.assertEqual(record["opponent"]["name"], "Friend")
+        self.assertEqual(record["model"], "run1/model-00001.0M.pt")
+        self.assertEqual(record["rating_diff"], 7)
+        self.assertEqual(len(record["evals"]), 4)
+        self.assertEqual([m for g, m, _ in fake.moves_posted], record["moves"][0::2])
+        self.assertEqual(fake.chats, [(cid, "good luck")])
+        saved = [json.loads(line) for line in (Path(self.tmp.name) / "state" / "games.jsonl").read_text().splitlines()]
+        self.assertEqual(saved[0]["id"], cid)
+        self.assertEqual(self.bot.games, {})
+
+    async def test_plays_black_with_search(self):
+        fake = FakeLichess(resign_after=5)
+        await self.start(fake, play={"mode": "search", "max_seconds": 0.2, "max_nodes": 50})
+        fake.challenge("Friend", color="white")
+        await until(lambda: len(self.bot.records) == 1, what="the game to finish")
+        record = self.bot.records[0]
+        self.assertEqual((record["color"], record["score"], record["plies"]), ("black", 1.0, 6))
+        self.assertGreater(record["mean_nodes"], 1)
+
+    async def test_declines_what_the_settings_rule_out(self):
+        fake = FakeLichess()
+        await self.start(fake)
+        cid = fake.challenge("Friend", variant="chess960")
+        await until(lambda: cid in fake.declined, what="the decline")
+        self.assertEqual(fake.declined[cid], "standard")
+        self.assertEqual(self.bot.games, {})
+
+    async def test_manual_mode_waits_for_a_click(self):
+        fake = FakeLichess(resign_after=2)
+        await self.start(fake, accept_mode="manual")
+        cid = fake.challenge("Friend")
+        await until(lambda: cid in self.bot.incoming, what="the challenge to wait")
+        self.assertIn(cid, fake.challenges)  # not answered yet
+        await self.bot.accept(cid)
+        await until(lambda: len(self.bot.records) == 1, what="the game to finish")
+
+    async def test_accepts_a_draw_offer_when_losing(self):
+        fake = FakeLichess(offer_draw_at=2)  # with its first move
+        await self.start(fake, draw_below=1.0)  # every position counts as worse than a draw
+        fake.challenge("Friend", color="black")
+        await until(lambda: len(self.bot.records) == 1, what="the game to finish")
+        self.assertEqual((self.bot.records[0]["status"], self.bot.records[0]["score"]), ("draw", 0.5))
+        self.assertTrue(fake.moves_posted[-1][2])
+
+    async def test_ignores_a_draw_offer_otherwise(self):
+        fake = FakeLichess(offer_draw_at=2, resign_after=6)
+        await self.start(fake, draw_below=0.0)
+        fake.challenge("Friend", color="black")
+        await until(lambda: len(self.bot.records) == 1, what="the game to finish")
+        self.assertEqual(self.bot.records[0]["status"], "resign")
+        self.assertFalse(any(offer for _, _, offer in fake.moves_posted))
+
+    async def test_dashboard(self):
+        fake = FakeLichess()
+        await self.start(fake)
+        client = TestClient(TestServer(make_app(self.bot)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        local = {"Host": "127.0.0.1"}
+
+        resp = await client.get("/", headers=local)
+        self.assertEqual(resp.status, 200)
+        self.assertIn("<title>", await resp.text())
+
+        state = await (await client.get("/api/state", headers=local)).json()
+        self.assertEqual(state["bot"]["username"], "Testbot")
+        self.assertEqual([c["id"] for c in state["checkpoints"]], ["run1/model-00001.0M.pt"])
+
+        resp = await client.post("/api/settings", json={"play": {"mode": "search"}, "max_games": 1}, headers=local)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual((self.bot.settings.play.mode, self.bot.settings.max_games), ("search", 1))
+        saved = json.loads((Path(self.tmp.name) / "state" / "settings.json").read_text())
+        self.assertEqual(saved["play"]["mode"], "search")
+
+        resp = await client.post("/api/settings", json={"max_games": 99}, headers=local)
+        self.assertEqual(resp.status, 400)
+
+        resp = await client.post("/api/challenge", json={"username": "friend", "minutes": 3, "increment": 2,
+                                                         "rated": False, "color": "white"}, headers=local)
+        self.assertEqual(resp.status, 200, await resp.text())
+        await until(lambda: self.bot.outgoing, what="the outgoing challenge")
+        cid = next(iter(self.bot.outgoing))
+        resp = await client.post(f"/api/challenge/{cid}/cancel", json={}, headers=local)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(self.bot.outgoing, {})
+
+        resp = await client.post("/api/challenge", json={"username": "friend", "minutes": 0.6, "increment": 2},
+                                 headers=local)
+        self.assertEqual(resp.status, 400)
+
+        # Refused: a name that isn't ours (DNS rebinding), a form post, another origin.
+        self.assertEqual((await client.get("/api/state", headers={"Host": "evil.example"})).status, 403)
+        resp = await client.post("/api/settings", data="max_games=1",
+                                 headers={**local, "Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(resp.status, 415)
+        resp = await client.post("/api/settings", json={"max_games": 2},
+                                 headers={**local, "Origin": "http://evil.example"})
+        self.assertEqual(resp.status, 403)
+
+
+class HostTest(unittest.TestCase):
+    def test_hosts(self):
+        for host in ["localhost:8765", "127.0.0.1:8765", "[::1]:8765", "192.0.2.7:8765", "localhost"]:
+            self.assertTrue(host_allowed(host, set()), host)
+        self.assertFalse(host_allowed("evil.example:8765", set()))
+        self.assertTrue(host_allowed("mybox:8765", {"mybox"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
