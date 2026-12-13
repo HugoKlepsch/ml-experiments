@@ -112,7 +112,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(self.task, *(g.task for g in self.bot.games.values()), return_exceptions=True)
             self.bot.pool.shutdown()
         self.addAsyncCleanup(stop)
-        await until(lambda: self.bot.status == "online" or fake.events.qsize() == 0 and self.bot.account, what="online")
+        await until(lambda: self.bot.status == "online", what="online")  # before any event arrives
 
     async def test_accepts_plays_and_records_a_game(self):
         fake = FakeLichess(resign_after=6)  # resigns at its first turn with 6+ plies on the board

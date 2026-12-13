@@ -328,13 +328,16 @@ class Bot:
     async def run(self) -> None:
         await self._sign_in()
         backoff = 1.0
+
+        def connected():  # the stream is open; events come only when something happens
+            nonlocal backoff
+            log.info("connected to Lichess as %s", self.account["username"])
+            self.status, self.problem, backoff = "online", None, 1.0
+
         while True:
             try:
                 self.status = "connecting"
-                async for event in self.li.events():
-                    if self.status != "online":
-                        log.info("connected to Lichess as %s", self.account["username"])
-                    self.status, self.problem, backoff = "online", None, 1.0
+                async for event in self.li.events(on_open=connected):
                     await self._on_event(event)
                 self.status = "reconnecting"
                 log.info("event stream closed; reconnecting")

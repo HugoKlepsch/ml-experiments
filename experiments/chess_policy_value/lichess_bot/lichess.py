@@ -77,10 +77,11 @@ class Lichess:
                     raise LichessError(resp.status, _error_message(body))
                 return json.loads(body) if body.strip() else {}
 
-    async def stream(self, path: str, read_timeout: float = 60) -> AsyncIterator[dict]:
+    async def stream(self, path: str, read_timeout: float = 60, on_open=None) -> AsyncIterator[dict]:
         """Yield each JSON line of an ND-JSON stream until the server closes it.
 
-        A silent stream (no keep-alive for `read_timeout` seconds) raises
+        `on_open` is called once the server has accepted the stream. A silent
+        stream (no keep-alive for `read_timeout` seconds) raises
         asyncio.TimeoutError, so the caller can reconnect.
         """
         async with self._session.get(
@@ -91,6 +92,8 @@ class Lichess:
                 raise RateLimited(429, "rate limited")
             if resp.status >= 400:
                 raise LichessError(resp.status, _error_message(await resp.text()))
+            if on_open:
+                on_open()
             async for raw in resp.content:
                 line = raw.strip()
                 if line:
@@ -107,9 +110,9 @@ class Lichess:
 
     # Event and game streams
 
-    def events(self) -> AsyncIterator[dict]:
+    def events(self, on_open=None) -> AsyncIterator[dict]:
         """Challenges and game starts/finishes. Opening it replays current challenges and games."""
-        return self.stream("/api/stream/event")
+        return self.stream("/api/stream/event", on_open=on_open)
 
     def game(self, game_id: str) -> AsyncIterator[dict]:
         """gameFull first, then gameState after every move, plus chatLine and opponentGone."""
