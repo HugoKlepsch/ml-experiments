@@ -126,7 +126,9 @@ find games besides waiting:
   same instant can still make one game too many.
 - **Matchmaking, off by default.** After the bot has been idle for the set number
   of minutes, it challenges a random online bot that has played that time control
-  and is rated within the set range of our rating at that speed. It sends one
+  and is rated within the set range of our rating at that speed. (A new account's
+  ratings are placeholders, 3000 ± 500 here, so until we've played that speed,
+  "our rating" is the one at the speed we've played most, or 1500.) It sends one
   challenge at a time, a minute apart. A bot that declines is left alone for an
   hour, or 20 minutes if it said "later"; one that doesn't answer, for an hour.
   If Lichess rate-limits the challenges, matchmaking pauses for 10 minutes and

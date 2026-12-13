@@ -122,7 +122,7 @@ class Lichess:
         """Irreversible: the account becomes a BOT account and can only play as one."""
         return await self._request("POST", "/api/bot/account/upgrade")
 
-    async def online_bots(self, nb: int = 300) -> list[dict]:
+    async def online_bots(self, nb: int = 512) -> list[dict]:
         """The BOT accounts connected right now (at most 512), with their ratings."""
         return [user async for user in self.stream(f"/api/bot/online?nb={nb}", read_timeout=30)]
 

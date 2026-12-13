@@ -609,8 +609,16 @@ class Bot:
         return self._bots
 
     def our_rating(self, speed: str) -> int:
+        """Our rating at `speed`. Without games there, Lichess shows a placeholder (3000 ± 500 for this
+        account), so use the speed we've played most instead, or 1500 if we haven't played at all."""
+        perfs = {k: v for k, v in ((self.account or {}).get("perfs") or {}).items()
+                 if k in RATED_SPEEDS and isinstance(v, dict) and v.get("games")}
+        perf = perfs.get(speed) or max(perfs.values(), key=lambda p: p["games"], default=None)
+        return perf.get("rating", DEFAULT_RATING) if perf else DEFAULT_RATING
+
+    def our_games(self, speed: str) -> int:
         perf = ((self.account or {}).get("perfs") or {}).get(speed)
-        return perf.get("rating", DEFAULT_RATING) if isinstance(perf, dict) else DEFAULT_RATING
+        return perf.get("games", 0) if isinstance(perf, dict) else 0
 
     def bots_view(self) -> dict:
         """The online list for the dashboard, with our record against each bot."""
@@ -622,6 +630,7 @@ class Bot:
         age = time.monotonic() - self._bots_at
         return {"fetched_ago": round(age) if age != float("inf") else None,
                 "ours": {s: self.our_rating(s) for s in RATED_SPEEDS},
+                "our_games": {s: self.our_games(s) for s in RATED_SPEEDS},
                 "bots": [{**b, "vs": vs.get(b["id"])} for b in self._bots]}
 
     async def _chores(self) -> None:

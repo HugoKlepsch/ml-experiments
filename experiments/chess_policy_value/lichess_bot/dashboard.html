@@ -678,7 +678,7 @@ function renderBots() {
   const table = $("#bots");
   if (!bots) { table.innerHTML = `<tr><td class="empty">${botsError ? esc(botsError) : "Loading the online bots…"}</td></tr>`; return; }
   const ours = bots.ours[speed] ?? 1500;
-  $("#bots-ours").textContent = ours;
+  $("#bots-ours").textContent = bots.our_games[speed] ? ours : `${ours}, a guess until we've played ${speed}`;
   $("#bots-age").textContent = botsError ? `couldn't refresh: ${botsError}` : "";
   const q = $("#bots-filter").value.trim().toLowerCase();
   const near = $("#bots-near").checked, range = Number($("#bots-range").value) || 0;

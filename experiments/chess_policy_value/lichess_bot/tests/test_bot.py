@@ -109,6 +109,20 @@ class MatchmakingRulesTest(unittest.TestCase):
         self.assertIsNone(pick_opponent(bots, "rapid", 1500, 0, set(), rng))
 
 
+class OurRatingTest(unittest.TestCase):
+    def test_placeholder_ratings_are_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bot = Bot(None, ModelCache(Path(tmp)), Path(tmp))
+            bot.pool.shutdown()
+            fresh = {"games": 0, "rating": 3000, "rd": 500, "prov": True}
+            bot.account = {"perfs": {"bullet": fresh, "blitz": dict(fresh)}}
+            self.assertEqual(bot.our_rating("blitz"), 1500)
+            bot.account["perfs"]["blitz"] = {"games": 12, "rating": 1830, "prov": True}
+            bot.account["perfs"]["rapid"] = {"games": 2, "rating": 1700, "prov": True}
+            self.assertEqual((bot.our_rating("blitz"), bot.our_rating("bullet"), bot.our_rating("rapid")),
+                             (1830, 1830, 1700))
+
+
 class SummaryTest(unittest.TestCase):
     def test_counts(self):
         def rec(score, name="Friend", model="m1"):
