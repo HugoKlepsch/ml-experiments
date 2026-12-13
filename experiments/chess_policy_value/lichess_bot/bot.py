@@ -75,7 +75,9 @@ class Settings:
     match_rated: bool = False
     match_rating_range: int = 300  # only bots within this of our rating at that speed; 0: any
     match_idle_minutes: float = 2.0  # idle this long first, so a friend's challenge can still find us free
-    match_gap_minutes: float = 5.0  # at most one challenge this often, whatever became of the last one
+    # At most one challenge this often, whatever became of the last one. Lichess allows 200 challenges to bots a
+    # day per account, refused ones included, and every one after that gets a 429; 10 minutes is at most 144.
+    match_gap_minutes: float = 10.0
 
     def to_json(self) -> dict:
         return dataclasses.asdict(self)

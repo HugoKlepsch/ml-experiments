@@ -129,18 +129,22 @@ find games besides waiting:
   and is rated within the set range of our rating at that speed. (A new account's
   ratings are placeholders, 3000 ± 500 here, so until we've played that speed,
   "our rating" is the one at the speed we've played most, or 1500.) It sends one
-  challenge at a time, and at most one every "between challenges" minutes (5 by
+  challenge at a time, and at most one every "between challenges" minutes (10 by
   default) whether it is accepted, declined, ignored or refused. A bot that
   declines is left alone for an hour, or 20 minutes if it said "later"; one that
   doesn't answer, for an hour. If Lichess rate-limits the challenges, matchmaking
   pauses for 10 minutes, or the gap if that's longer, and doubles the pause each
-  time, up to 2 hours. The gap used to be a fixed minute: on the first night that
-  made about 190 challenge requests in under three hours and 57 games, and then
-  Lichess answered every challenge with HTTP 429 for at least 11 hours. It didn't
-  say which limit that was. The status line under its settings
-  says what it is doing. A matchmade game takes a slot like any other, so a
-  friend's challenge that arrives meanwhile is declined as "later" unless "games
-  at once" leaves room.
+  time, up to 2 hours. The status line under its settings says what it is doing.
+  A matchmade game takes a slot like any other, so a friend's challenge that
+  arrives meanwhile is declined as "later" unless "games at once" leaves room.
+
+  Lichess allows each account 200 challenges a day (`challenge.create.user` in
+  its source): a challenge to a bot counts 1, to a person 5, and to someone who
+  follows us nothing. Declined and refused challenges count too, and the day runs
+  24 hours from the first challenge. Past that, every challenge gets HTTP 429 and
+  just "Too many requests. Try again later." The gap used to be a fixed minute,
+  which used up the day in three and a half hours on the first night. Ten minutes
+  apart is at most 144 a day, which leaves room for the online list.
 
 Lichess withdraws a real-time challenge nobody answers within 20 seconds. The bot
 token can't list our own challenges, so the bot forgets an unanswered one after
