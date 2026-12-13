@@ -71,6 +71,11 @@ by IP address or `localhost`; add a host name with `--allow-host <name>`.
 - **Challenge someone:** a username, time control, colour and rated or casual.
   Outgoing challenges can be cancelled; incoming ones wait here for a click in
   manual mode.
+- **Online bots:** every BOT account connected to Lichess right now, with its
+  bullet, blitz, rapid and classical ratings, our record against it, and how it
+  last answered us. Filter by name or by rating near ours at the chosen time
+  control, sort by any column, tick up to 20 and challenge them all at once.
+  Below it, matchmaking (see [Finding opponents](#finding-opponents)).
 - **Settings:** which checkpoint, how it plays, and which challenges it takes.
   A game keeps the settings it started with, so changes apply from the next one
   and each finished game belongs to one configuration. Compute (CPU or GPU, and
@@ -109,6 +114,32 @@ Other settings:
   matching Lichess reason. Variants other than standard (and standard from a set
   position) are always declined: the network only knows standard chess.
 
+## Finding opponents
+
+Lichess has no matchmaking for bots: they can't use the lobby, so a bot plays
+only when it challenges someone or accepts a challenge. There are two ways to
+find games besides waiting:
+
+- **Challenge from the online list.** Each accepted challenge starts a game, so
+  ticking several bots can start several at once. Once "games at once" games are
+  under way, the challenges still open are withdrawn. Two bots accepting in the
+  same instant can still make one game too many.
+- **Matchmaking, off by default.** After the bot has been idle for the set number
+  of minutes, it challenges a random online bot that has played that time control
+  and is rated within the set range of our rating at that speed. It sends one
+  challenge at a time, a minute apart. A bot that declines is left alone for an
+  hour, or 20 minutes if it said "later"; one that doesn't answer, for an hour.
+  If Lichess rate-limits the challenges, matchmaking pauses for 10 minutes and
+  doubles the pause each time, up to 2 hours. The status line under its settings
+  says what it is doing. A matchmade game takes a slot like any other, so a
+  friend's challenge that arrives meanwhile is declined as "later" unless "games
+  at once" leaves room.
+
+Lichess withdraws a real-time challenge nobody answers within 20 seconds. The bot
+token can't list our own challenges, so the bot forgets an unanswered one after
+25 seconds and sends a cancel in case it is still open. Bots answer within a
+second or two, so this matters only when challenging people.
+
 ## The record
 
 `runs/lichess_bot/games.jsonl` has one line per finished game: the Lichess id and
@@ -120,8 +151,9 @@ time and positions searched.
 ## Trying it without Lichess
 
 `tests/fake_lichess.py` is enough of the Bot API to play against: one BOT
-account and an opponent who plays random legal moves and challenges every
-twenty seconds.
+account, an opponent who plays random legal moves and challenges every twenty
+seconds, and 40 made-up online bots that accept, decline or ignore challenges at
+random.
 
 ```bash
 python -m chess_policy_value.lichess_bot.tests.fake_lichess --port 9999 &

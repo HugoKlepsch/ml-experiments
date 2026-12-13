@@ -19,6 +19,20 @@ log = logging.getLogger(__name__)
 
 USER_AGENT = "chess_policy_value-lichess-bot/1"
 
+# What Lichess allows when creating a challenge.
+CLOCK_LIMITS = {0, 15, 30, 45, 60, 90} | {60 * m for m in range(1, 181)}  # initial time, seconds
+DAYS = {1, 2, 3, 5, 7, 10, 14}  # correspondence: days per move
+CHALLENGE_LIFETIME = 20  # seconds an unanswered real-time challenge lasts before Lichess withdraws it
+
+
+def speed_of(limit: float, increment: float) -> str:
+    """Lichess's speed category for a clock: by limit + 40 × increment, in seconds."""
+    estimate = limit + 40 * increment
+    for speed, below in (("ultraBullet", 30), ("bullet", 180), ("blitz", 480), ("rapid", 1500)):
+        if estimate < below:
+            return speed
+    return "classical"
+
 
 class LichessError(Exception):
     def __init__(self, status: int, message: str):
@@ -108,6 +122,10 @@ class Lichess:
         """Irreversible: the account becomes a BOT account and can only play as one."""
         return await self._request("POST", "/api/bot/account/upgrade")
 
+    async def online_bots(self, nb: int = 300) -> list[dict]:
+        """The BOT accounts connected right now (at most 512), with their ratings."""
+        return [user async for user in self.stream(f"/api/bot/online?nb={nb}", read_timeout=30)]
+
     # Event and game streams
 
     def events(self, on_open=None) -> AsyncIterator[dict]:
@@ -153,11 +171,16 @@ class Lichess:
     async def create_challenge(self, username: str, *, rated: bool, color: str = "random",
                                clock_limit: int | None = None, clock_increment: int | None = None,
                                days: int | None = None) -> dict:
-        """Challenge `username` to a standard game: a clock in seconds, or days per move."""
+        """Challenge `username` to a standard game: a clock in seconds, or days per move.
+
+        Unanswered, a real-time challenge lasts CHALLENGE_LIFETIME seconds.
+        """
         data = {"rated": "true" if rated else "false", "color": color, "variant": "standard"}
         if days is not None:
             data["days"] = str(days)
         else:
             data["clock.limit"] = str(clock_limit)
             data["clock.increment"] = str(clock_increment)
-        return await self._request("POST", f"/api/challenge/{username}", data=data)
+        answer = await self._request("POST", f"/api/challenge/{username}", data=data)
+        # The reference says the challenge comes back bare; some clients read it from a "challenge" key.
+        return answer["challenge"] if isinstance(answer.get("challenge"), dict) else answer

@@ -1,5 +1,7 @@
 """Enough of Lichess to test the bot against: one BOT account, challenges, and games
-against an opponent who plays random legal moves.
+against an opponent who plays random legal moves. Other bots can be "online"
+(`online`), and answer our challenges as `answers` says: accept, decline, or
+(by default) not at all.
 
 Tests start it in-process. It also runs on its own, to try the dashboard without
 a real account (the token can be anything):
@@ -7,7 +9,8 @@ a real account (the token can be anything):
     python -m chess_policy_value.lichess_bot.tests.fake_lichess --port 9999 &
     LICHESS_BOT_TOKEN=x python -m chess_policy_value.lichess_bot --lichess-url http://127.0.0.1:9999
 
-It sends a challenge from "friend" every so often (--challenge-every seconds).
+It sends a challenge from "friend" every so often (--challenge-every seconds),
+and lists 40 made-up online bots that answer challenges at random.
 """
 
 import argparse
@@ -80,6 +83,16 @@ class FakeLichess:
         self.moves_posted: list[tuple[str, str, bool]] = []
         self.chats: list[tuple[str, str]] = []
         self.draw_answers: list[tuple[str, bool]] = []
+        self.online: list[dict] = []  # what /api/bot/online lists
+        self.answers: dict[str, str] = {}  # user id -> "accept" or "decline" our challenges; others ignore them
+        self.created: list[tuple[str, dict]] = []  # (username, form) for each challenge we sent
+        self.cancelled: list[str] = []
+
+    @staticmethod
+    def online_bot(name: str, **ratings: int) -> dict:
+        """An entry for `online`: online_bot("maia1", blitz=1354, bullet=1687)."""
+        return {"id": name.lower(), "username": name, "title": "BOT",
+                "perfs": {speed: {"games": 100, "rating": r, "rd": 45, "prog": 0} for speed, r in ratings.items()}}
 
     # Driving it from a test
 
@@ -152,6 +165,7 @@ class FakeLichess:
         app.add_routes([
             web.get("/api/account", self.h_account),
             web.post("/api/bot/account/upgrade", self.h_ok),
+            web.get("/api/bot/online", self.h_online),
             web.get("/api/stream/event", self.h_events),
             web.get("/api/bot/game/stream/{id}", self.h_game_stream),
             web.post("/api/bot/game/{id}/move/{move}", self.h_move),
@@ -187,6 +201,11 @@ class FakeLichess:
 
     async def h_ok(self, request):
         return web.json_response({"ok": True})
+
+    async def h_online(self, request):
+        nb = int(request.query.get("nb", 100))
+        body = "".join(json.dumps(u) + "\n" for u in self.online[:nb])
+        return web.Response(text=body, content_type="application/x-ndjson")
 
     async def h_events(self, request):
         return await self._ndjson(request, self.events, [])
@@ -268,6 +287,7 @@ class FakeLichess:
         return web.json_response({"ok": True})
 
     async def h_cancel(self, request):
+        self.cancelled.append(request.match_info["id"])
         ch = self.challenges.pop(request.match_info["id"], None)
         if ch:
             self.events.put_nowait({"type": "challengeCanceled", "challenge": ch})
@@ -288,12 +308,34 @@ class FakeLichess:
               "color": data.get("color", "random"), "finalColor": "white", "perf": {"icon": "", "name": "Blitz"},
               "direction": "out"}
         self.challenges[cid] = ch
+        self.created.append((username, dict(data)))
         self.events.put_nowait({"type": "challenge", "challenge": ch})
+        answer = self.answers.get(username.lower())
+        if answer in ("accept", "decline"):
+            asyncio.get_running_loop().call_later(0.05, self._answer, cid, answer)
         return web.json_response(ch)
+
+    def _answer(self, cid: str, answer: str) -> None:
+        ch = self.challenges.pop(cid, None)
+        if ch is None:  # cancelled meanwhile
+            return
+        if answer == "accept":
+            dest = ch["destUser"]
+            self._start(ch, ch["finalColor"], {"id": dest["id"], "name": dest["name"], "title": "BOT",
+                                               "rating": dest["rating"]})
+        else:
+            self.events.put_nowait({"type": "challengeDeclined", "challenge": {
+                **ch, "status": "declined", "declineReason": "I'm not accepting challenges at the moment.",
+                "declineReasonKey": "later"}})
 
 
 async def _serve(port: int, every: float, resign_after: int | None) -> None:
     fake = FakeLichess(resign_after=resign_after, seed=random.randrange(1 << 30))
+    for i in range(40):  # some bots to list and challenge; they answer at random
+        name = f"{fake.rng.choice(['Maia', 'Stock', 'Leela', 'Tiny', 'Ultra', 'Deep'])}Bot{i}"
+        speeds = fake.rng.sample(["bullet", "blitz", "rapid", "classical"], fake.rng.randint(1, 4))
+        fake.online.append(FakeLichess.online_bot(name, **{s: fake.rng.randint(900, 2800) for s in speeds}))
+        fake.answers[name.lower()] = fake.rng.choice(["accept", "decline", "ignore"])
     runner = web.AppRunner(fake.app(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", port).start()

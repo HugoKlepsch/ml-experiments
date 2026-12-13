@@ -76,8 +76,9 @@ What a run writes:
 [`lichess_bot/`](lichess_bot/) plays any checkpoint on Lichess through a BOT
 account, either as the policy alone (as the matches here measure it) or with a
 tree search on top, and has a dashboard for choosing checkpoints, sending and
-answering challenges and keeping score. Its README covers setting up the
-account.
+answering challenges and keeping score. Lichess has no matchmaking for bots, so
+it can also challenge bots picked from the online list, or random ones whenever
+it is idle. Its README covers setting up the account.
 
 ## Speed and size on fatman
 

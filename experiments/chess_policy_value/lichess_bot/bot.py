@@ -9,6 +9,11 @@ Each game is played start to finish with the checkpoint and settings in force
 when it began. Changing them in the dashboard affects the next game, so every
 game in the record belongs to exactly one configuration.
 
+Lichess has no matchmaking for bots (they can't use the lobby), so games
+happen only by challenge. Besides answering challenges, the bot can challenge
+bots from the online list on request, and, if matchmaking is switched on,
+challenge a random suitable one by itself whenever it has been idle a while.
+
 Files, in the state directory (runs/lichess_bot/ by default):
     settings.json   what the dashboard last saved
     games.jsonl     one line per finished game
@@ -21,6 +26,7 @@ import dataclasses
 import json
 import logging
 import os
+import random
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -34,12 +40,14 @@ import numpy as np
 import torch
 
 from .engine import ModelCache, Network, PlaySettings, devices, find_checkpoints, move_budget, think
-from .lichess import Lichess, LichessError, RateLimited
+from .lichess import CHALLENGE_LIFETIME, CLOCK_LIMITS, Lichess, LichessError, RateLimited, speed_of
 
 log = logging.getLogger(__name__)
 
 SPEEDS = ["ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondence"]
 ONGOING = ("created", "started")
+RATED_SPEEDS = ["bullet", "blitz", "rapid", "classical", "correspondence"]  # the ratings a bot can have
+DEFAULT_RATING = 1500
 
 
 @dataclass
@@ -59,6 +67,13 @@ class Settings:
     greeting: str = ""  # said in the player chat when a game starts
     device: str = "cpu"  # "cpu" or "cuda"; unlike the rest, applies from the next move
     threads: int = 4  # CPU threads per forward pass; also from the next move
+    # Matchmaking: when idle, challenge a random online bot (one challenge at a time).
+    match_enabled: bool = False
+    match_minutes: float = 3.0
+    match_increment: int = 2
+    match_rated: bool = False
+    match_rating_range: int = 300  # only bots within this of our rating at that speed; 0: any
+    match_idle_minutes: float = 2.0  # idle this long first, so a friend's challenge can still find us free
 
     def to_json(self) -> dict:
         return dataclasses.asdict(self)
@@ -70,6 +85,8 @@ _LIMITS = {
     "c_puct": (0.1, 20.0), "batch": (1, 256), "temperature": (0.0, 5.0), "temperature_plies": (0, 400),
     "accept_mode": ("auto", "manual"), "max_games": (1, 20), "draw_below": (0.0, 1.0),
     "device": ("cpu", "cuda"), "threads": (1, os.cpu_count() or 64),
+    "match_minutes": (0.25, 180.0), "match_increment": (0, 60), "match_rating_range": (0, 3000),
+    "match_idle_minutes": (0.0, 1440.0),
 }
 
 
@@ -131,7 +148,32 @@ def updated_settings(settings: Settings, patch: dict, model_ids: set[str]) -> Se
             raise ValueError(f"unknown setting {name}")
     if new.device == "cuda" and not torch.cuda.is_available():
         raise ValueError("there's no CUDA GPU on this machine")
+    if round(new.match_minutes * 60) not in CLOCK_LIMITS:
+        raise ValueError("matchmaking minutes must be ¼, ½, ¾, 1, 1½ or a whole number up to 180")
+    if speed_of(new.match_minutes * 60, new.match_increment) == "ultraBullet":
+        raise ValueError("bots can't play UltraBullet; give matchmaking a longer clock")
     return new
+
+
+def bot_summary(user: dict) -> dict:
+    """The parts of a Lichess user the dashboard and matchmaking use."""
+    perfs = {}
+    for speed in RATED_SPEEDS:
+        perf = (user.get("perfs") or {}).get(speed)
+        if isinstance(perf, dict) and perf.get("games"):
+            perfs[speed] = {"rating": perf.get("rating", DEFAULT_RATING), "games": perf["games"],
+                            "prov": bool(perf.get("prov"))}
+    return {"id": user["id"], "username": user.get("username") or user["id"], "perfs": perfs,
+            "games": sum(p["games"] for p in perfs.values()), "verified": bool(user.get("verified")),
+            "created_at": user.get("createdAt"), "bio": ((user.get("profile") or {}).get("bio") or "")[:300]}
+
+
+def pick_opponent(bots: list[dict], speed: str, our_rating: int, rating_range: int, exclude: set[str],
+                  rng: random.Random) -> dict | None:
+    """A random bot that has played `speed` and is rated within `rating_range` of us (0: any rating)."""
+    fits = [b for b in bots if b["id"] not in exclude and speed in b["perfs"]
+            and (not rating_range or abs(b["perfs"][speed]["rating"] - our_rating) <= rating_range)]
+    return rng.choice(fits) if fits else None
 
 
 def challenge_verdict(challenge: dict, settings: Settings, busy: int) -> str | None:
@@ -286,6 +328,24 @@ class Bot:
         logging.getLogger("chess_policy_value").addHandler(self.ring)
         self._checkpoints: list[dict] = []
         self._checkpoints_at = 0.0
+        # Outgoing challenges and what came of them
+        self._sent_at: dict[str, float] = {}  # challenge id -> when we sent it
+        self._withdraw_when_full: set[str] = set()  # withdrawn once max_games games are under way
+        self.challenge_lifetime = CHALLENGE_LIFETIME + 5  # after this, an unanswered one is gone from Lichess
+        self.answers: dict[str, dict] = {}  # user id -> how they last answered us: declined, or no answer
+        self._bots: list[dict] = []
+        self._bots_at = float("-inf")
+        self._bots_lock = asyncio.Lock()
+        # Matchmaking
+        self.rng = random.Random()
+        self.match_note = "off"
+        self.match_gap = 60.0  # seconds between matchmaking challenges
+        self._match_challenge: str | None = None
+        self._match_next = 0.0
+        self._match_backoff = 0.0
+        self._cooldown: dict[str, float] = {}  # user id -> no matchmaking challenge to them before then
+        self._idle_since = time.time()
+        self.chore_every = 2.0  # seconds
 
     # Persistence
 
@@ -339,6 +399,13 @@ class Bot:
 
     async def run(self) -> None:
         await self._sign_in()
+        chores = asyncio.create_task(self._chores(), name="chores")
+        try:
+            await self._events()
+        finally:
+            chores.cancel()
+
+    async def _events(self) -> None:
         backoff = 1.0
 
         def connected():  # the stream is open; events come only when something happens
@@ -401,9 +468,12 @@ class Bot:
             game_id = info.get("gameId") or info["id"]
             self._starting.discard(game_id)
             self.incoming.pop(game_id, None)
-            self.outgoing.pop(game_id, None)
+            ours = self._forget_outgoing(game_id)
+            if ours:
+                log.info("%s accepted our challenge", (ours.get("destUser") or {}).get("name", "?"))
             if game_id not in self.games:
                 self._start_game(game_id)
+            await self._withdraw_if_full()
         elif kind == "gameFinish":
             info = event["game"]
             game_id = info.get("gameId") or info["id"]
@@ -414,13 +484,18 @@ class Bot:
             await self._on_challenge(event["challenge"])
         elif kind == "challengeCanceled":
             ch = event["challenge"]
-            if self.incoming.pop(ch["id"], None) or self.outgoing.pop(ch["id"], None):
+            if self.incoming.pop(ch["id"], None) or self._forget_outgoing(ch["id"]):
                 log.info("challenge %s was cancelled", ch["id"])
         elif kind == "challengeDeclined":
             ch = event["challenge"]
-            self.outgoing.pop(ch["id"], None)
-            who = (ch.get("destUser") or {}).get("name", "?")
-            log.info("%s declined our challenge: %s", who, ch.get("declineReason", ch.get("declineReasonKey", "")))
+            self._forget_outgoing(ch["id"])
+            dest = ch.get("destUser") or {}
+            reason = ch.get("declineReasonKey") or "generic"
+            log.info("%s declined our challenge: %s", dest.get("name", "?"), ch.get("declineReason", reason))
+            if dest.get("id"):
+                self.answers[dest["id"]] = {"answer": "declined", "reason": reason,
+                                            "text": ch.get("declineReason", ""), "at": time.time()}
+                self._cooldown[dest["id"]] = time.time() + (20 * 60 if reason.lower() == "later" else 3600)
 
     def busy(self) -> int:
         return len(self.games) + len(self._starting)
@@ -429,6 +504,7 @@ class Bot:
         challenger = ch["challenger"]
         if self.account and challenger["id"] == self.account["id"]:
             self.outgoing[ch["id"]] = ch
+            self._sent_at.setdefault(ch["id"], time.time())
             return
         desc = (f"{challenger['name']} ({challenger.get('rating', '?')}) challenges: "
                 f"{ch['timeControl'].get('show', ch['speed'])} {'rated' if ch.get('rated') else 'casual'}")
@@ -468,18 +544,178 @@ class Bot:
 
     async def cancel(self, challenge_id: str) -> None:
         await self.li.cancel_challenge(challenge_id)
-        self.outgoing.pop(challenge_id, None)
+        self._forget_outgoing(challenge_id)
 
     async def challenge(self, username: str, *, rated: bool, color: str, minutes: float | None,
-                        increment: int | None, days: int | None) -> dict:
+                        increment: int | None, days: int | None, withdraw_when_full: bool = False,
+                        why: str = "") -> dict:
         if days is not None:
             ch = await self.li.create_challenge(username, rated=rated, color=color, days=days)
         else:
             ch = await self.li.create_challenge(username, rated=rated, color=color,
                                                 clock_limit=round(minutes * 60), clock_increment=increment)
         self.outgoing[ch["id"]] = ch
-        log.info("challenged %s (%s)", username, ch.get("timeControl", {}).get("show", ch.get("speed")))
+        self._sent_at[ch["id"]] = time.time()
+        if withdraw_when_full:
+            self._withdraw_when_full.add(ch["id"])
+        log.info("challenged %s (%s %s)%s", username, ch.get("timeControl", {}).get("show", ch.get("speed")),
+                 "rated" if rated else "casual", f" {why}" if why else "")
         return ch
+
+    async def challenge_bots(self, usernames: list[str], *, rated: bool, color: str, minutes: float | None,
+                             increment: int | None, days: int | None) -> dict:
+        """Challenge each of `usernames`; once max_games games are under way, the rest are withdrawn."""
+        if self.busy() >= self.settings.max_games:
+            raise ValueError(f"already playing {self.busy()} game(s), as many as \"games at once\" allows")
+        sent, failed = [], []
+        for i, username in enumerate(usernames):
+            try:
+                ch = await self.challenge(username, rated=rated, color=color, minutes=minutes, increment=increment,
+                                          days=days, withdraw_when_full=True, why="from the online list")
+                sent.append(ch["id"])
+            except RateLimited:
+                failed += [{"username": u, "error": "Lichess is rate-limiting challenges; try later"}
+                           for u in usernames[i:]]
+                break
+            except LichessError as e:
+                failed.append({"username": username, "error": e.message})
+        return {"sent": sent, "failed": failed}
+
+    def _forget_outgoing(self, challenge_id: str) -> dict | None:
+        self._sent_at.pop(challenge_id, None)
+        self._withdraw_when_full.discard(challenge_id)
+        return self.outgoing.pop(challenge_id, None)
+
+    async def _withdraw_if_full(self) -> None:
+        """Withdraw the challenges sent to fill free slots once there are none."""
+        if self.busy() < self.settings.max_games:
+            return
+        for cid in [c for c in self._withdraw_when_full if c in self.outgoing]:
+            who = (self.outgoing[cid].get("destUser") or {}).get("name", "?")
+            log.info("withdrawing the challenge to %s: %d game(s) under way, as many as allowed", who, self.busy())
+            await self._quietly(self.li.cancel_challenge(cid))
+            self._forget_outgoing(cid)
+
+    # Online bots and matchmaking
+
+    async def online_bots(self, max_age: float = 60) -> list[dict]:
+        async with self._bots_lock:
+            if time.monotonic() - self._bots_at > max_age:
+                me = (self.account or {}).get("id")
+                users = await self.li.online_bots()
+                self._bots = [bot_summary(u) for u in users if u.get("id") and u["id"] != me
+                              and not u.get("disabled") and not u.get("tosViolation")]
+                self._bots_at = time.monotonic()
+        return self._bots
+
+    def our_rating(self, speed: str) -> int:
+        perf = ((self.account or {}).get("perfs") or {}).get(speed)
+        return perf.get("rating", DEFAULT_RATING) if isinstance(perf, dict) else DEFAULT_RATING
+
+    def bots_view(self) -> dict:
+        """The online list for the dashboard, with our record against each bot."""
+        vs: dict[str, list[int]] = {}
+        for r in self.records:
+            if r.get("score") is not None and r["opponent"].get("id"):
+                tally = vs.setdefault(r["opponent"]["id"], [0, 0, 0])
+                tally[{1.0: 0, 0.5: 1, 0.0: 2}[r["score"]]] += 1
+        age = time.monotonic() - self._bots_at
+        return {"fetched_ago": round(age) if age != float("inf") else None,
+                "ours": {s: self.our_rating(s) for s in RATED_SPEEDS},
+                "bots": [{**b, "vs": vs.get(b["id"])} for b in self._bots]}
+
+    async def _chores(self) -> None:
+        """Every couple of seconds: let unanswered challenges lapse, and matchmake."""
+        while True:
+            await asyncio.sleep(self.chore_every)
+            try:
+                await self._expire_outgoing()
+                await self._matchmake()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - keep the chores going whatever one of them hits
+                log.exception("chores failed")
+
+    async def _expire_outgoing(self) -> None:
+        """Forget real-time challenges nobody answered: Lichess drops them after CHALLENGE_LIFETIME s."""
+        now = time.time()
+        for cid, ch in list(self.outgoing.items()):
+            if (ch.get("timeControl") or {}).get("type") != "clock":
+                continue  # correspondence challenges wait until answered or cancelled
+            if now - self._sent_at.get(cid, now) < self.challenge_lifetime:
+                continue
+            dest = ch.get("destUser") or {}
+            log.info("no answer from %s; the challenge lapsed", dest.get("name", "?"))
+            self._forget_outgoing(cid)
+            if dest.get("id"):
+                self.answers[dest["id"]] = {"answer": "no answer", "at": now}
+                self._cooldown[dest["id"]] = now + 3600
+            try:  # in case Lichess still holds it; usually it's gone already
+                await self.li.cancel_challenge(cid)
+            except (aiohttp.ClientError, asyncio.TimeoutError, LichessError):
+                pass
+
+    async def _matchmake(self) -> None:
+        s, now = self.settings, time.time()
+        if not s.match_enabled:
+            self.match_note = "off"
+            return
+        if self.status != "online":
+            self.match_note = "waiting for the connection to Lichess"
+            return
+        if self.busy() or self.incoming:
+            self.match_note = "waiting: a game is under way or a challenge awaits you"
+            return
+        if self.outgoing:
+            pending = self.outgoing.get(self._match_challenge or "")
+            name = (pending.get("destUser") or {}).get("name", "?") if pending else None
+            self.match_note = f"waiting for {name} to answer" if name else "waiting for an answer to a challenge"
+            return
+        idle_left = self._idle_since + s.match_idle_minutes * 60 - now
+        if idle_left > 0:
+            self.match_note = f"challenging a bot once idle for {idle_left:.0f} s more"
+            return
+        if now < self._match_next:
+            if self._match_backoff:
+                self.match_note = f"Lichess is limiting challenges; trying again in {self._match_next - now:.0f} s"
+            elif not self.match_note.startswith("no online bot"):
+                self.match_note = f"next challenge in {self._match_next - now:.0f} s"
+            return
+
+        speed = speed_of(s.match_minutes * 60, s.match_increment)
+        ours = self.our_rating(speed)
+        try:
+            bots = await self.online_bots(max_age=120)
+        except (aiohttp.ClientError, asyncio.TimeoutError, LichessError) as e:
+            self.match_note = f"couldn't list the online bots ({e!r}); trying again in a minute"
+            self._match_next = now + 60
+            return
+        exclude = {u for u, until in self._cooldown.items() if until > now}
+        pick = pick_opponent(bots, speed, ours, s.match_rating_range, exclude, self.rng)
+        if pick is None:
+            within = f" within {s.match_rating_range} of our {ours}" if s.match_rating_range else ""
+            self.match_note = (f"no online bot fits ({len(bots)} online; none free that has played {speed}"
+                               f"{within}); looking again in 2 min")
+            self._match_next = now + 120
+            return
+        try:
+            ch = await self.challenge(pick["username"], rated=s.match_rated, color="random", minutes=s.match_minutes,
+                                      increment=s.match_increment, days=None, withdraw_when_full=True,
+                                      why="by matchmaking")
+        except RateLimited:
+            self._match_backoff = min(max(self._match_backoff * 2, 600.0), 7200.0)
+            self._match_next = now + self._match_backoff
+            log.warning("matchmaking: Lichess is rate-limiting challenges; pausing %.0f min", self._match_backoff / 60)
+            return
+        except LichessError as e:
+            log.info("matchmaking: Lichess refused a challenge to %s: %s", pick["username"], e.message)
+            self._cooldown[pick["id"]] = now + 6 * 3600
+            self._match_next = now + 10
+            return
+        self._match_backoff = 0.0
+        self._match_challenge = ch["id"]
+        self._match_next = now + self.match_gap
+        self.match_note = f"waiting for {pick['username']} to answer"
 
     def update_settings(self, patch: dict) -> Settings:
         ids = {c["id"] for c in self.checkpoints(max_age=0)}
@@ -687,6 +923,8 @@ class Bot:
             await self.refresh_account()
         finally:
             self.games.pop(game.id, None)
+            if not self.games:
+                self._idle_since = time.time()
 
     async def resign(self, game_id: str) -> None:
         await self.li.resign(game_id)
@@ -714,6 +952,9 @@ class Bot:
             "games": [g.to_json() for g in self.games.values()],
             "incoming": list(self.incoming.values()),
             "outgoing": list(self.outgoing.values()),
+            "answers": self.answers,
+            "match": {"note": self.match_note, "speed": speed_of(self.settings.match_minutes * 60,
+                                                                 self.settings.match_increment)},
             "stats": summarize(self.records),
             "recent": [{k: v for k, v in r.items() if k not in ("moves", "initial_fen")} for r in self.records[-40:][::-1]],
             "log": list(self.ring.lines)[-120:],

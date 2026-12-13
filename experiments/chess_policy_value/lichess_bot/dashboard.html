@@ -103,6 +103,14 @@ button.danger:hover { border-color: var(--critical); color: var(--critical); }
 .result-1 { color: var(--good-text); font-weight: 600; } .result-0 { color: var(--critical); font-weight: 600; }
 .empty { color: var(--muted); font-size: 13px; }
 details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.bots-table { max-height: 460px; overflow: auto; border: 1px solid var(--grid); border-radius: 8px; }
+.bots-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); cursor: pointer; user-select: none; padding-top: 6px; }
+.bots-table th.nosort { cursor: default; }
+.bots-table th:first-child, .bots-table td:first-child { padding-left: 8px; width: 24px; }
+.bots-table .cur { background: linear-gradient(var(--accent-wash), var(--accent-wash)), var(--surface); }
+.bots-table tr.picked td { background: var(--accent-wash); }
+.bots-table td { padding-top: 3px; padding-bottom: 3px; }
+input.inline { width: 80px !important; display: inline-block; }
 </style>
 </head>
 <body>
@@ -150,7 +158,7 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
         <label class="check"><input type="checkbox" name="rated"> Rated</label>
         <div class="row"><button class="primary" type="submit">Send challenge</button><span class="msg" id="challenge-msg"></span></div>
       </form>
-      <h3>Waiting for an answer</h3>
+      <h3>Waiting for an answer <span class="muted" style="font-weight:400">· unanswered real-time challenges lapse after 20 s</span></h3>
       <div class="list" id="outgoing"></div>
       <h3>Challenges to us</h3>
       <div class="list" id="incoming"></div>
@@ -209,6 +217,41 @@ details > summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
         <div class="row"><button class="primary" type="submit">Save settings</button><button type="button" id="settings-reset">Undo changes</button><span class="msg" id="settings-msg"></span></div>
       </form>
     </div>
+  </section>
+
+  <section class="card" id="bots-card">
+    <div class="row spread">
+      <h2>Online bots <span class="muted" id="bots-count" style="font-weight:400"></span></h2>
+      <span class="row"><span class="muted" id="bots-age" style="font-size:12px"></span><button type="button" id="bots-refresh">Refresh</button></span>
+    </div>
+    <p class="sub" style="margin:0 0 10px;font-size:13px">Lichess has no matchmaking for bots: they can't use the lobby, so games happen only by challenge. Tick bots here and challenge them, or let matchmaking (below) do it whenever we're idle.</p>
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="bots-filter" placeholder="Filter by name" autocomplete="off" style="max-width:220px">
+      <label class="check"><input type="checkbox" id="bots-near" checked><span>Only bots that play <b id="bots-speed">blitz</b>, within ±<input type="number" class="inline" id="bots-range" value="300" min="0" max="3000" step="50" aria-label="Rating range"> of our rating (<span id="bots-ours" class="num">1500</span>)</span></label>
+    </div>
+    <div class="bots-table"><table id="bots"></table></div>
+    <form id="bots-form" style="margin-top:10px">
+      <div class="row">
+        <label>Time control<select name="tc"></select></label>
+        <label>Our colour<select name="color"><option value="random">Random</option><option value="white">White</option><option value="black">Black</option></select></label>
+        <label class="check" style="align-self:end;padding-bottom:6px"><input type="checkbox" name="rated"> Rated</label>
+      </div>
+      <div class="row"><button class="primary" type="submit" id="bots-send" disabled>Challenge 0 selected</button><button type="button" id="bots-clear">Clear selection</button><span class="msg" id="bots-msg"></span></div>
+      <div class="muted" style="font-size:12px">Every accepted challenge starts a game. Once "games at once" games are under way, the challenges still open are withdrawn (two bots accepting in the same instant can still make one extra). At most 20 per click.</div>
+    </form>
+    <h3>Matchmaking</h3>
+    <form id="match-form">
+      <label class="check"><input type="checkbox" name="match_enabled"> When idle, challenge a random online bot that plays this time control</label>
+      <div class="grid3">
+        <label>Time control<select name="match_tc"></select></label>
+        <label>Rating range, ± (0 = any)<input type="number" name="match_rating_range" min="0" max="3000" step="1"></label>
+        <label>Idle first, minutes<input type="number" name="match_idle_minutes" min="0" max="1440" step="any"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="match_rated"> Rated</label>
+      <div class="row"><button class="primary" type="submit">Save matchmaking</button><span class="msg" id="match-msg"></span></div>
+      <div class="sub" style="font-size:13px">Now: <span id="match-note">off</span></div>
+      <div class="muted" style="font-size:12px">One challenge at a time, a minute apart. A bot that declines is left alone for an hour (20 minutes if it said "later"); one that doesn't answer, for an hour. While a matchmade game is on, a challenge from your friend is declined as "later" unless "games at once" leaves room, so switch this off while you wait for them.</div>
+    </form>
   </section>
 
   <section class="card">
@@ -355,7 +398,7 @@ function renderTiles(s) {
       ${wdlBar(t.wins, t.draws, t.losses, true)}
       ${legend([["win", `Won ${t.wins}`], ["draw", `Drawn ${t.draws}`], ["loss", `Lost ${t.losses}`]])}</div>
     <div class="tile card"><div class="label">Playing now</div><div class="value num">${s.games.length}<span class="sub" style="font-size:15px;font-weight:400"> / ${s.settings.max_games}</span></div>
-      <div class="detail">${s.settings.accept_challenges ? (s.settings.accept_mode === "manual" ? "accepting after a click" : "accepting challenges") : "not accepting challenges"}</div></div>
+      <div class="detail">${s.settings.accept_challenges ? (s.settings.accept_mode === "manual" ? "accepting after a click" : "accepting challenges") : "not accepting challenges"}${s.settings.match_enabled ? " · matchmaking on" : ""}</div></div>
     ${ratings}`;
 }
 
@@ -590,21 +633,166 @@ document.addEventListener("click", async (e) => {
   refresh();
 });
 
+// Online bots: fetched on load, every minute and on Refresh; the table is redrawn when its inputs change.
+const TCS = [["1+0", "bullet"], ["2+1", "bullet"], ["3+0", "blitz"], ["3+2", "blitz"], ["5+0", "blitz"], ["5+3", "blitz"],
+  ["10+0", "rapid"], ["10+5", "rapid"], ["15+10", "rapid"], ["30+0", "classical"]];
+const RATED = ["bullet", "blitz", "rapid", "classical"];
+const speedOf = (minutes, inc) => { const e = minutes * 60 + 40 * inc; return e < 30 ? "ultraBullet" : e < 180 ? "bullet" : e < 480 ? "blitz" : e < 1500 ? "rapid" : "classical"; };
+let bots = null, botsError = null, botsSort = null, botsKey = "";
+const picked = new Map();  // bot id -> username
+
+async function loadBots(fresh = false) {
+  const btn = $("#bots-refresh");
+  btn.disabled = true;
+  try {
+    const r = await fetch(`/api/bots${fresh ? "?refresh=1" : ""}`, { cache: "no-store" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    bots = data; botsError = null;
+  } catch (err) { botsError = err.message; }
+  btn.disabled = false;
+  renderBots();
+}
+
+function botsTerms() {
+  const tc = $("#bots-form").elements.tc.value;
+  const [m, i] = tc.split("+").map(Number);
+  return { minutes: m, increment: i };
+}
+
+function botStatus(b, s) {
+  if (!s) return "";
+  if (s.games.some((g) => g.opponent && g.opponent.id === b.id)) return `<span style="color:var(--accent)">playing us</span>`;
+  if (s.outgoing.some((c) => c.destUser && c.destUser.id === b.id)) return "challenged…";
+  const a = s.answers[b.id];
+  if (!a) return "";
+  return `<span class="muted">${a.answer === "declined" ? `declined${a.reason && a.reason !== "generic" ? ` (${esc(a.reason)})` : ""}` : "no answer"}, ${ago(s.now - a.at)} ago</span>`;
+}
+
+function renderBots() {
+  const t = botsTerms(), speed = speedOf(t.minutes, t.increment);
+  $("#bots-speed").textContent = speed;
+  const send = $("#bots-send");
+  send.textContent = `Challenge ${picked.size} selected`;
+  send.disabled = picked.size === 0;
+  const table = $("#bots");
+  if (!bots) { table.innerHTML = `<tr><td class="empty">${botsError ? esc(botsError) : "Loading the online bots…"}</td></tr>`; return; }
+  const ours = bots.ours[speed] ?? 1500;
+  $("#bots-ours").textContent = ours;
+  $("#bots-age").textContent = botsError ? `couldn't refresh: ${botsError}` : "";
+  const q = $("#bots-filter").value.trim().toLowerCase();
+  const near = $("#bots-near").checked, range = Number($("#bots-range").value) || 0;
+  const rows = bots.bots.filter((b) => (!q || b.username.toLowerCase().includes(q)) &&
+    (!near || (b.perfs[speed] && (!range || Math.abs(b.perfs[speed].rating - ours) <= range))));
+  $("#bots-count").textContent = `· ${bots.bots.length} online${rows.length !== bots.bots.length ? `, ${rows.length} shown` : ""}`;
+  const key = botsSort ? botsSort.key : speed, dir = botsSort ? botsSort.dir : -1;
+  const val = (b) => key === "name" ? b.username.toLowerCase() : key === "games" ? b.games
+    : key === "vs" ? (b.vs ? b.vs[0] + b.vs[1] + b.vs[2] : 0) : (b.perfs[key] ? b.perfs[key].rating : -1);
+  rows.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir || a.username.localeCompare(b.username); });
+  const arrow = (k) => k === key ? (dir < 0 ? " ↓" : " ↑") : "";
+  const rating = (b, sp) => { const p = b.perfs[sp]; return p ? `${p.rating}${p.prov ? "?" : ""}` : `<span class="muted">–</span>`; };
+  table.innerHTML = `<tr><th class="nosort"></th><th data-sort="name">Bot${arrow("name")}</th>${RATED.map((sp) => `<th class="r ${sp === speed ? "cur" : ""}" data-sort="${sp}">${sp[0].toUpperCase() + sp.slice(1)}${arrow(sp)}</th>`).join("")}
+    <th class="r" data-sort="games">Games${arrow("games")}</th><th class="r" data-sort="vs">Us vs them${arrow("vs")}</th><th class="nosort">Status</th></tr>` +
+    (rows.length ? rows.map((b) => `<tr class="${picked.has(b.id) ? "picked" : ""}">
+      <td><input type="checkbox" data-bot="${esc(b.id)}" data-name="${esc(b.username)}" ${picked.has(b.id) ? "checked" : ""} aria-label="Pick ${esc(b.username)}"></td>
+      <td><a href="https://lichess.org/@/${esc(b.username)}" target="_blank" rel="noopener" title="${esc(b.bio)}">${esc(b.username)}</a></td>
+      ${RATED.map((sp) => `<td class="r num ${sp === speed ? "cur" : ""}">${rating(b, sp)}</td>`).join("")}
+      <td class="r num">${b.games.toLocaleString()}</td>
+      <td class="r num">${b.vs ? `${b.vs[0]}–${b.vs[1]}–${b.vs[2]}` : ""}</td>
+      <td>${botStatus(b, state)}</td></tr>`).join("")
+      : `<tr><td></td><td colspan="8" class="empty">No online bot matches. Widen the rating range or untick the filter.</td></tr>`);
+}
+
+// Redraw the table when something it shows changes on the server (a challenge sent or answered, a game started).
+function botsChanged(s) {
+  const key = JSON.stringify([s.outgoing.map((c) => c.id), s.answers, s.games.map((g) => g.id), Math.floor(s.now / 30)]);
+  if (key !== botsKey) { botsKey = key; renderBots(); }
+}
+
+$("#bots-form").elements.tc.innerHTML = TCS.map(([tc, sp]) => `<option value="${tc}" ${tc === "3+2" ? "selected" : ""}>${tc} ${sp}</option>`).join("");
+$("#bots-refresh").addEventListener("click", () => loadBots(true));
+for (const id of ["#bots-filter", "#bots-near", "#bots-range"]) $(id).addEventListener("input", renderBots);
+$("#bots-form").elements.tc.addEventListener("change", () => { botsSort = null; renderBots(); });
+$("#bots").addEventListener("click", (e) => {
+  const th = e.target.closest("th[data-sort]");
+  if (!th) return;
+  const k = th.dataset.sort;
+  botsSort = { key: k, dir: botsSort && botsSort.key === k ? -botsSort.dir : (k === "name" ? 1 : -1) };
+  renderBots();
+});
+$("#bots").addEventListener("change", (e) => {
+  const box = e.target.closest("input[data-bot]");
+  if (!box) return;
+  if (box.checked && picked.size >= 20) { box.checked = false; $("#bots-msg").className = "msg err"; $("#bots-msg").textContent = "At most 20 at once."; return; }
+  if (box.checked) picked.set(box.dataset.bot, box.dataset.name); else picked.delete(box.dataset.bot);
+  box.closest("tr").classList.toggle("picked", box.checked);
+  $("#bots-send").textContent = `Challenge ${picked.size} selected`;
+  $("#bots-send").disabled = picked.size === 0;
+});
+$("#bots-clear").addEventListener("click", () => { picked.clear(); $("#bots-msg").textContent = ""; renderBots(); });
+$("#bots-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $("#bots-msg");
+  const body = { usernames: [...picked.values()], color: f.elements.color.value, rated: f.elements.rated.checked, ...botsTerms() };
+  $("#bots-send").disabled = true;
+  try {
+    const r = await post("/api/bots/challenge", body);
+    const failed = r.failed.map((x) => `${x.username}: ${x.error}`).join("; ");
+    msg.className = failed ? "msg err" : "msg ok";
+    msg.textContent = `Sent ${r.sent.length}.${failed ? ` Not sent: ${failed}` : " Each has 20 s to answer."}`;
+    picked.clear();
+    await refresh();
+  } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }
+  renderBots();
+});
+
+// Matchmaking form: like the settings form, filled from the server unless it's being edited.
+let matchDirty = false;
+function fillMatch(s) {
+  const f = $("#match-form"), st = s.settings;
+  const current = `${st.match_minutes}+${st.match_increment}`;
+  const options = TCS.some(([tc]) => tc === current) ? TCS : [...TCS, [current, speedOf(st.match_minutes, st.match_increment)]];
+  f.elements.match_tc.innerHTML = options.map(([tc, sp]) => `<option value="${tc}">${tc} ${sp}</option>`).join("");
+  f.elements.match_tc.value = current;
+  f.elements.match_enabled.checked = st.match_enabled;
+  f.elements.match_rated.checked = st.match_rated;
+  f.elements.match_rating_range.value = st.match_rating_range;
+  f.elements.match_idle_minutes.value = st.match_idle_minutes;
+  matchDirty = false;
+}
+$("#match-form").addEventListener("input", () => { matchDirty = true; });
+$("#match-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $("#match-msg");
+  const [m, i] = f.elements.match_tc.value.split("+").map(Number);
+  try {
+    await post("/api/settings", { match_enabled: f.elements.match_enabled.checked, match_minutes: m, match_increment: i,
+      match_rated: f.elements.match_rated.checked, match_rating_range: Number(f.elements.match_rating_range.value),
+      match_idle_minutes: Number(f.elements.match_idle_minutes.value) });
+    msg.className = "msg ok"; msg.textContent = "Saved.";
+    await refresh(); fillMatch(state);
+  } catch (err) { msg.className = "msg err"; msg.textContent = err.message; }
+});
+
 async function refresh() {
   try {
     const r = await fetch("/api/state", { cache: "no-store" });
     const s = await r.json();
     offset = Date.now() / 1000 - s.now;
     state = s;
-    renderHeader(s); renderTiles(s); renderGames(s); renderChallenges(s); renderRecord(s); renderLog(s);
+    renderHeader(s); renderTiles(s); renderGames(s); renderChallenges(s); renderRecord(s); renderLog(s); botsChanged(s);
     if (!settingsLoaded || (!settingsDirty && document.activeElement?.form?.id !== "settings-form")) fillSettings(s);
+    if (!matchDirty && document.activeElement?.form?.id !== "match-form") fillMatch(s);
+    $("#match-note").textContent = s.match.note;
   } catch (err) {
     $("#status").innerHTML = `<span style="color:var(--critical)" aria-hidden="true">✕</span><span>dashboard can't reach the bot</span>`;
   }
 }
 
 refresh();
+loadBots();
 setInterval(refresh, 1000);
+setInterval(loadBots, 60000);
 setInterval(tickClocks, 100);
 </script>
 </body>
