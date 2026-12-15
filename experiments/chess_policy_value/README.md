@@ -84,6 +84,28 @@ answering challenges and keeping score. Lichess has no matchmaking for bots, so
 it can also challenge bots picked from the online list, or random ones whenever
 it is idle. Its README covers setting up the account.
 
+## Reanalyse: training on our own search
+
+The network copies human moves; the bot's search plays better than its policy
+alone. Reanalyse runs that search again over stored positions and trains the
+policy toward the share of visits each move got, so the network learns to see in
+one look what the search finds: one round of the loop AlphaZero repeats, without
+playing new games.
+
+```bash
+# Is a node count worth it? Search vs policy vs human vs Stockfish on held-out positions.
+python -m chess_policy_value.reanalyse probe runs/2026-11-10x128/model-00601.7M.pt --data data/2026-11
+# The pilot: reanalyse 5M positions, three fine-tunes (human / search / mix targets), ladder and duels.
+setsid nohup ./reanalyse_pilot.sh runs/2026-11-10x128/model-00601.7M.pt 400 \
+    > runs/2026-11-10x128-re400.log 2>&1 < /dev/null &
+```
+
+The three fine-tunes see the same positions for the same steps and differ only
+in the policy target; the one on human moves is the control for "it just trained
+longer". `matches-pilot.jsonl` in each run directory has its Stockfish ladder
+(1,000 games a level), and `duels.jsonl` its games against the starting
+checkpoint with both sides searching (`duel.py`), which is what the bot plays.
+
 ## Speed and size on fatman
 
 Measured on 2026-12-12 (RTX 2080, Ryzen 7 7700X):

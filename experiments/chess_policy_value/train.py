@@ -7,6 +7,15 @@ against the move the human played; the value head with cross-entropy against
 how the game ended for the side to move (win, draw or loss). The loss is their
 sum.
 
+With --target search the policy head learns from reanalyse.py's output instead:
+cross-entropy against the share of visits each move got in our own search, so
+it learns to see in one look what the search finds. --target mix weighs the two
+targets by --search-weight. --init starts from a trained checkpoint, for
+fine-tuning it:
+
+    python -m chess_policy_value.train --data data/2026-11-10x128-re400 --run runs/2026-11-10x128-re400-search \
+        --init runs/2026-11-10x128/model-00601.7M.pt --target search --epochs 1 --lr 1e-4 --warmup 200
+
 Every --eval-every positions it scores the held-out games, writes a line to
 eval.jsonl, and saves the weights as model-NNNNN.NM.pt (millions of positions
 seen) for match.py to play against Stockfish. It also keeps last.pt, with the
@@ -28,7 +37,7 @@ import torch
 import torch.nn.functional as F
 
 from .data import BatchStream, count_rows, load_shards, shard_paths
-from .model import ChessNet, count_parameters, save_model
+from .model import ChessNet, count_parameters, load_model, save_model
 
 # Move-number buckets for the held-out breakdown, as (name, first ply, last ply + 1).
 PHASES = [("1-10", 0, 20), ("11-20", 20, 40), ("21-30", 40, 60), ("31-40", 60, 80), ("41-60", 80, 120), ("61+", 120, 1 << 16)]
@@ -42,10 +51,24 @@ def to_device(batch: dict[str, np.ndarray], device) -> dict[str, torch.Tensor]:
     }
 
 
-def losses(model, batch):
-    """(policy loss, value loss, policy logits, value logits) for one batch, per position."""
+def search_cross_entropy(policy_logits, batch):
+    """Per position, cross-entropy against the search's visit shares (renormalized over the moves kept)."""
+    log_probs = F.log_softmax(policy_logits.float(), dim=1)
+    shares = batch["target_shares"].float()
+    shares = shares / shares.sum(1, keepdim=True).clamp_min(1e-12)
+    return -(shares * log_probs.gather(1, batch["target_moves"].long())).sum(1)
+
+
+def losses(model, batch, search_weight: float = 0.0):
+    """(policy loss, value loss, policy logits, value logits) for one batch, per position.
+
+    The policy loss is cross-entropy against the human's move, or with
+    `search_weight` w, (1 - w) times that plus w times search_cross_entropy().
+    """
     policy_logits, value_logits = model(batch["squares"], batch["meta"], batch["rule50"])
     policy_loss = F.cross_entropy(policy_logits.float(), batch["move"].long(), reduction="none")
+    if search_weight:
+        policy_loss = (1 - search_weight) * policy_loss + search_weight * search_cross_entropy(policy_logits, batch)
     value_loss = F.cross_entropy(value_logits.float(), batch["result"].long(), reduction="none")
     return policy_loss, value_loss, policy_logits, value_logits
 
@@ -59,7 +82,8 @@ def learning_rate(step: int, total_steps: int, peak: float, warmup: int) -> floa
 
 
 class Trainer:
-    def __init__(self, model: ChessNet, device, lr=1e-3, weight_decay=1e-2, value_weight=1.0, compile=False):
+    def __init__(self, model: ChessNet, device, lr=1e-3, weight_decay=1e-2, value_weight=1.0, compile=False,
+                 search_weight=0.0):
         self.model = model.to(device)
         self.device = device
         self.amp = device.type == "cuda"
@@ -67,6 +91,7 @@ class Trainer:
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self.value_weight = value_weight
+        self.search_weight = search_weight
         self.peak_lr = lr
 
     def step(self, batch: dict[str, torch.Tensor], lr: float):
@@ -75,7 +100,7 @@ class Trainer:
             group["lr"] = lr
         self.model.train()
         with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.amp):
-            policy_loss, value_loss, policy_logits, _ = losses(self.forward_model, batch)
+            policy_loss, value_loss, policy_logits, _ = losses(self.forward_model, batch, self.search_weight)
             loss = policy_loss.mean() + self.value_weight * value_loss.mean()
         self.optimizer.zero_grad(set_to_none=True)
         self.scaler.scale(loss).backward()
@@ -86,10 +111,18 @@ class Trainer:
 
     @torch.no_grad()
     def evaluate(self, arrays: dict[str, np.ndarray], batch_size: int = 4096) -> dict:
-        """Held-out losses and accuracies, overall and by move number."""
+        """Held-out losses and accuracies, overall and by move number.
+
+        policy_loss and policy_accuracy are always against the human's move. With
+        reanalyse.py's targets in `arrays`, search_loss and search_accuracy (the
+        policy's top move is the search's most-visited one) are added.
+        """
         self.model.eval()
         n = len(arrays["move"])
-        sums = {k: np.zeros(len(PHASES)) for k in ("count", "policy_loss", "policy_correct", "value_loss", "value_correct")}
+        searched = "target_moves" in arrays
+        keys = ["count", "policy_loss", "policy_correct", "value_loss", "value_correct"]
+        keys += ["search_loss", "search_correct"] if searched else []
+        sums = {k: np.zeros(len(PHASES)) for k in keys}
         phase_of_ply = np.searchsorted([p[2] for p in PHASES], arrays["ply"], side="right")
         for start in range(0, n, batch_size):
             batch = to_device({k: v[start : start + batch_size] for k, v in arrays.items()}, self.device)
@@ -102,6 +135,9 @@ class Trainer:
                 "value_loss": value_loss.cpu().numpy(),
                 "value_correct": (value_logits.argmax(1) == batch["result"].long()).cpu().numpy(),
             }
+            if searched:
+                per_position["search_loss"] = search_cross_entropy(policy_logits, batch).cpu().numpy()
+                per_position["search_correct"] = (policy_logits.argmax(1) == batch["target_moves"][:, 0].long()).cpu().numpy()
             phases = phase_of_ply[start : start + batch_size]
             for k, v in per_position.items():
                 sums[k] += np.bincount(phases, weights=v.astype(np.float64), minlength=len(PHASES))
@@ -109,13 +145,17 @@ class Trainer:
 
         def summarize(s):
             c = max(s["count"], 1)
-            return {
+            summary = {
                 "scored": int(s["count"]),
                 "policy_loss": round(s["policy_loss"] / c, 4),
                 "policy_accuracy": round(s["policy_correct"] / c, 4),
                 "value_loss": round(s["value_loss"] / c, 4),
                 "value_accuracy": round(s["value_correct"] / c, 4),
             }
+            if searched:
+                summary["search_loss"] = round(s["search_loss"] / c, 4)
+                summary["search_accuracy"] = round(s["search_correct"] / c, 4)
+            return summary
 
         result = summarize(total)
         result["by_move_number"] = {
@@ -154,6 +194,10 @@ def main() -> None:
     p.add_argument("--pool-shards", type=int, default=8)
     p.add_argument("--compile", action="store_true", help="torch.compile the model")
     p.add_argument("--resume", action="store_true", help="carry on from <run>/last.pt")
+    p.add_argument("--init", type=Path, help="start from this checkpoint's weights; its size replaces --blocks/--channels")
+    p.add_argument("--target", choices=("human", "search", "mix"), default="human",
+                   help="policy target: the human's move, reanalyse.py's search shares, or both")
+    p.add_argument("--search-weight", type=float, default=0.5, help="the search shares' weight with --target mix")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
@@ -173,9 +217,12 @@ def main() -> None:
         keep = np.linspace(0, len(test["move"]) - 1, args.eval_positions).astype(np.int64)
         test = {k: v[keep] for k, v in test.items()}
     total_steps = math.ceil(args.epochs * train_rows / args.batch)
+    search_weight = {"human": 0.0, "search": 1.0, "mix": args.search_weight}[args.target]
+    if search_weight and "target_moves" not in test:
+        raise SystemExit(f"--target {args.target} needs reanalyse.py's output as --data")
 
-    model = ChessNet(args.blocks, args.channels)
-    trainer = Trainer(model, device, args.lr, args.weight_decay, args.value_weight, args.compile)
+    model = load_model(args.init, "cpu")[0] if args.init else ChessNet(args.blocks, args.channels)
+    trainer = Trainer(model, device, args.lr, args.weight_decay, args.value_weight, args.compile, search_weight)
     step = positions = 0
     if args.resume:
         state = torch.load(last_path, map_location=device, weights_only=True)
@@ -187,6 +234,7 @@ def main() -> None:
     config = {
         **{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "data": [str(d) for d in args.data],
+        "model": model.config,
         "parameters": count_parameters(model),
         "train_positions": train_rows,
         "test_positions_scored": len(test["move"]),

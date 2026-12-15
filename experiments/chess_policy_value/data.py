@@ -15,11 +15,18 @@ def shard_paths(data_dirs, split: str) -> list[Path]:
 
 
 def load_shards(paths) -> dict[str, np.ndarray]:
+    """Every field the shards have in common: preprocess.py's FIELDS, plus reanalyse.py's targets if all have them."""
     parts = []
     for path in paths:
         with np.load(path) as z:
-            parts.append({k: z[k] for k in FIELDS})
-    return {k: np.concatenate([p[k] for p in parts]) for k in FIELDS}
+            parts.append({k: z[k] for k in z.files})
+    if not parts:
+        raise ValueError("no shards to load")
+    fields = [k for k in parts[0] if all(k in p for p in parts)]
+    missing = set(FIELDS) - set(fields)
+    if missing:
+        raise ValueError(f"shards lack {sorted(missing)}")
+    return {k: np.concatenate([p[k] for p in parts]) for k in fields}
 
 
 def count_rows(paths) -> int:
