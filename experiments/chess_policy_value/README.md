@@ -165,7 +165,7 @@ played, in held-out games, by move number:
   positions by whether they occur in the training data at all.
 - **No overfitting.** Training and held-out loss ended level (1.295 against
   1.300), so two passes over one month didn't memorise it. A bigger network
-  has room to learn more from the same data.
+  has room to learn more from the same data, and the 20 × 256 run below did.
 - **Value head.** Win/draw/loss for the side to move went from 59.0% to 61.5%
   correct: 50% in moves 1–10, where the result is far off, and 82% after
   move 60.
@@ -210,3 +210,64 @@ most likely because the losing side usually resigns instead of playing on to
 mate. A search on top fixes this kind of mistake. The Lichess bot's search
 mode scores stalemate by the rules, and against the policy alone it won 39
 games of 40 and drew the other (see [`lichess_bot/`](lichess_bot/)).
+
+### November 2026, 20 blocks × 256 channels
+
+The same data, schedule and seed as the run above, with only the size changed:
+32.5M parameters instead of 11.8M, and 7.6 times the computation per position.
+Trained 2026-12-13 to 15 on fatman: 46 hours at 3,680 positions a second.
+Ladder games for every checkpoint are in the run's `matches.jsonl` and `.pgn`.
+
+| positions trained | move match, 10 × 128 | 20 × 256 | rating, 10 × 128 | 20 × 256 |
+|---|---|---|---|---|
+| 25M | 49.3% | 51.1% | 1383 ± 43 | 1423 ± 42 |
+| 50M | 51.2% | 53.0% | 1521 ± 40 | 1520 ± 40 |
+| 100M | 52.7% | 54.3% | 1529 ± 40 | 1552 ± 40 |
+| 200M | 53.8% | 55.3% | 1587 ± 40 | 1602 ± 40 |
+| 300M | 54.5% | 56.1% | 1594 ± 40 | 1664 ± 40 |
+| 400M | 55.4% | 56.9% | 1605 ± 40 | 1695 ± 40 |
+| 500M | 56.1% | 57.6% | 1636 ± 40 | 1714 ± 41 |
+| 602M (end) | 56.4% | 57.9% | 1653 ± 40 | 1708 ± 41 |
+
+Over the last seven checkpoints, 700 games a level each:
+
+| | rating (mean) | vs 1320 | vs 1500 | vs 1700 | vs 1900 |
+|---|---|---|---|---|---|
+| 10 × 128 | 1644 | 85% | 63% | 43% | 26% |
+| 20 × 256 | 1732 | 90% | 75% | 48% | 39% |
+
+Move match at the end, by move number:
+
+| | all | 1–10 | 11–20 | 21–30 | 31–40 | 41–60 | 61+ |
+|---|---|---|---|---|---|---|---|
+| 10 × 128 | 56.4% | 56.0% | 54.8% | 55.8% | 57.5% | 60.3% | 60.2% |
+| 20 × 256 | 57.9% | 56.6% | 56.5% | 57.9% | 59.6% | 62.4% | 62.2% |
+
+- **A steady lead in predicting moves.** The bigger network was 1.8 points
+  ahead at 25M and 1.5 to 1.6 ahead at every checkpoint from 125M to the end.
+  It passed the small network's final 56.4% at 350M, with 42% of its schedule
+  still to go. Held-out policy loss ended at 1.242 against 1.300.
+- **The gain is past the opening.** 0.6 points in moves 1–10, 1.6 in 11–20, and
+  2.0 to 2.1 from move 21 on. Both networks learn the common openings; the
+  extra capacity goes to positions that come up less often.
+- **The rating lead grew while the move-match lead didn't.** Over the first
+  pass the bigger network averaged 46 points above the small one at the same
+  checkpoint; over the second, 84 (each ± 16). Against Stockfish 1900 it won
+  234 of the last 700 games to the small network's 145. One explanation, not
+  yet tested: the extra moves it gets right
+  are disproportionately the ones that decide games, such as not dropping a
+  piece. Stockfish grading every move in both runs' saved games would show it.
+- **Still no overfitting.** Training and held-out loss ended 0.003 apart, as
+  close as they were for the small network, and held-out loss kept falling
+  until the learning rate ran out. A month of data over two passes is not yet the limit
+  at this size.
+- **Value head.** 61.9% against 61.5%: the bigger trunk barely helps the
+  win/draw/loss guess.
+- **Checkpoint noise.** The 600.0M and 601.7M checkpoints are the same network
+  for practical purposes (the learning rate had reached zero and held-out loss
+  is identical), yet they rated 1757 and 1708. Compare averages of several
+  checkpoints, not single ones.
+- **The cost.** Playing the policy alone takes one forward pass a move, a
+  small cost at either size. The bot's search pays 7.6 times as much per
+  position, so it would look at about a seventh as many positions in the same
+  time.
