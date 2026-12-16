@@ -106,6 +106,31 @@ longer". `matches-pilot.jsonl` in each run directory has its Stockfish ladder
 (1,000 games a level), and `duels.jsonl` its games against the starting
 checkpoint with both sides searching (`duel.py`), which is what the bot plays.
 
+## Self-play: learning from its own games
+
+Reanalyse searches human positions once. Self-play is the loop AlphaZero runs:
+the network plays itself, searching every move, and is fine-tuned on those
+games, the policy toward the search's visit shares and the value head toward
+who won; the new network then plays the next generation of games. It starts
+from our human-trained network, not from random weights.
+
+```bash
+# 4 generations of 12,000 games at 400 nodes a move, each scored on the ladder and against the start.
+setsid nohup ./selfplay_run.sh runs/2026-11-10x128/model-00601.7M.pt 400 4 12000 \
+    > runs/2026-11-10x128-sp400.log 2>&1 < /dev/null &
+```
+
+Games start from positions after 8 half-moves of human training games, the
+first 20 half-moves of self-play are drawn in proportion to the search's
+visits, and the root's priors get Dirichlet noise (alpha 0.3, 25%), so games
+don't repeat. Each generation fine-tunes on the last two generations' games
+with the reanalyse pilot's settings (one epoch, learning rate 1e-4). The games
+are in `data/<run>-sp<nodes>/games-<g>/` (`games.pgn`, `summary.json`), and
+each generation's network in `runs/<run>-sp<nodes>/gen-<g>/` with its ladder
+(`matches-eval.jsonl`) and its duel against the starting checkpoint
+(`duels.jsonl`); `human-eval.jsonl` scores every generation on the reanalysed
+human positions.
+
 ## Speed and size on fatman
 
 Measured on 2026-12-12 (RTX 2080, Ryzen 7 7700X):

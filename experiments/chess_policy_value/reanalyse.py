@@ -84,10 +84,11 @@ class _Search:
     """One tree: search.py's search() loop, split into gather and apply so trees can share a batch."""
 
     def __init__(self, board: chess.Board, root_eval: Evaluation, max_nodes: int, c_puct: float, batch: int,
-                 fpu_reduction: float):
+                 fpu_reduction: float, root_priors: np.ndarray | None = None):
         self.board = board.copy()
         self.root_eval = root_eval
-        self.root = Node(root_eval.moves, root_eval.priors, root_eval.value)
+        priors = root_eval.priors if root_priors is None else root_priors
+        self.root = Node(root_eval.moves, priors, root_eval.value)
         self.max_nodes, self.c_puct, self.batch, self.fpu_reduction = max_nodes, c_puct, batch, fpu_reduction
         self.nodes, self.depth = 1, 0
         self.pending: list = []
@@ -156,11 +157,15 @@ def _evaluate(network, requests: list[tuple]) -> list[Evaluation]:
 
 
 def search_many(network, boards: list[chess.Board], max_nodes: int, c_puct: float = 2.0, batch: int = 8,
-                fpu_reduction: float = 0.3, width: int = 64) -> list[tuple[Evaluation, Tree]]:
+                fpu_reduction: float = 0.3, width: int = 64, noise: tuple[float, float] | None = None,
+                rng: np.random.Generator | None = None) -> list[tuple[Evaluation, Tree]]:
     """Search every board (none of them over) as search() would, `width` trees at a time.
 
     Returns each board's root evaluation (the network's own view, before any
-    search) and its Tree, in the order of `boards`.
+    search) and its Tree, in the order of `boards`. With `noise` = (alpha,
+    fraction), each root's priors are mixed with Dirichlet(alpha) noise in that
+    fraction, as AlphaZero's self-play does so that the search also tries moves
+    the policy dismisses; the returned root evaluation keeps the network's own.
     """
     results: list = [None] * len(boards)
     queue = iter(range(len(boards)))
@@ -170,7 +175,11 @@ def search_many(network, boards: list[chess.Board], max_nodes: int, c_puct: floa
         roots = _evaluate(network, [(encode_board(boards[i]), boards[i].turn == chess.BLACK,
                                      list(boards[i].legal_moves)) for i in new])
         for i, root in zip(new, roots):
-            active[i] = _Search(boards[i], root, max_nodes, c_puct, batch, fpu_reduction)
+            priors = None
+            if noise is not None:
+                alpha, fraction = noise
+                priors = (1 - fraction) * root.priors + fraction * rng.dirichlet(np.full(len(root.priors), alpha))
+            active[i] = _Search(boards[i], root, max_nodes, c_puct, batch, fpu_reduction, priors)
         if not active:
             return results
         requests, counts = [], []
