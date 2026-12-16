@@ -271,3 +271,56 @@ Move match at the end, by move number:
   small cost at either size. The bot's search pays 7.6 times as much per
   position, so it would look at about a seventh as many positions in the same
   time.
+
+### Reanalyse pilot: 10 × 128, 400 nodes
+
+`reanalyse_pilot.sh` on the final 10 × 128 checkpoint, 2026-12-15 to 16. The
+search step searched 5.06M November positions (4.96M training, 99k held out)
+at 400 nodes each: 2.0 billion nodes in 16.8 hours, 8 processes sharing the
+GPU, which was the bottleneck. Each fine-tune then took 4 minutes: one epoch
+over those positions at a learning rate of 1e-4.
+
+Before spending the time, the probe searched 2,000 held-out positions and
+compared moves with Stockfish at depth 16:
+
+| | agrees with Stockfish | agrees with the human | differs from the policy |
+|---|---|---|---|
+| policy alone | 49.0% | 55.0% | |
+| search, 100 nodes | 53.5% | 55.4% | 12% |
+| search, 400 nodes | 57.8% | 54.5% | 21% |
+| search, 1,600 nodes | 61.3% | 51.0% | 30% |
+
+On the reanalysed positions the search's top move is the human's in 55.7% of
+them, its top move gets 63% of the visits on average, spread over about 7
+moves, and its value tracks the game's result (+0.26 on average in positions
+the side to move went on to win, −0.21 in losses).
+
+Results, all on the same 99k held-out positions; ladder 1,000 games a level
+(± is the 95% interval); duels 400 games against the starting checkpoint with
+both sides searching 400 nodes a move:
+
+| | human move match | agrees with search | ladder (policy alone) | duel vs start (searching) |
+|---|---|---|---|---|
+| start (10 × 128 final) | 55.98% | 78.99% | 1662 ± 13 | |
+| fine-tuned on human moves | 55.96% | 78.53% | 1649 ± 13 | −26 ± 26 |
+| fine-tuned on search shares | 55.57% | 80.63% | **1690 ± 13** | +6 ± 25 |
+| fine-tuned on half each | 55.91% | 79.79% | 1683 ± 13 | −16 ± 26 |
+
+- **Training toward the search made the policy stronger.** Playing without
+  search, the search arm rated 28 above the starting network and 41 above the
+  control that saw the same positions with human targets (each difference
+  ± 18). The control gained nothing, so the gain comes from the targets, not
+  from more training. It shows most against the stronger levels: 48% against
+  1700 and 32% against 1900, from 42% and 27%.
+- **It cost almost nothing in human move match:** 0.4 points.
+- **The policy moved only a little toward the search,** from 79.0% to 80.6%
+  agreement, and mostly in the opening: +3.9 points in moves 1–10, +1.3 in
+  11–20, +1.0 in 21–30 and nothing after move 30. Opening positions repeat
+  across games, so the same targets come up many times; later ones are seen
+  once. A higher learning rate or more epochs over the same targets would show
+  how much further one round can go.
+- **With search on both sides, no measurable gain.** +6 ± 25 against the
+  starting network. A better prior should help the search a little, but the
+  search already finds most of what the targets teach, and the value head,
+  which the search leans on, was trained on the same game results as before.
+  Smaller gains than about 25 points need more than 400 games to see.
