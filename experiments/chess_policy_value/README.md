@@ -131,6 +131,18 @@ each generation's network in `runs/<run>-sp<nodes>/gen-<g>/` with its ladder
 (`duels.jsonl`); `human-eval.jsonl` scores every generation on the reanalysed
 human positions.
 
+The fine-tune takes a minute while a generation's games take hours, so each
+batch of games might be worth learning from harder. `selfplay_lr_sweep.sh`
+fine-tunes the starting checkpoint on one generation's games at other learning
+rates and numbers of passes (3e-4 once, 1e-3 once, 1e-3 three times), with the
+same seed, and rates each arm on the ladder and against the start:
+
+```bash
+setsid nohup ./selfplay_lr_sweep.sh runs/2026-11-10x128/model-00601.7M.pt \
+    data/2026-11-10x128-sp400/games-01 runs/2026-11-10x128-sp400/lr-sweep 400 \
+    data/2026-11-10x128-re400 > runs/2026-11-10x128-sp400/lr-sweep.log 2>&1 < /dev/null &
+```
+
 ## Speed and size on fatman
 
 Measured on 2026-12-12 (RTX 2080, Ryzen 7 7700X):
