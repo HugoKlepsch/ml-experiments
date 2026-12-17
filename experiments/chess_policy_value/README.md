@@ -417,3 +417,31 @@ The games each generation played (the start played generation 1's):
 - **No sign of a ceiling yet with search;** the ladder's gen 3 to 4 step (−3)
   is within its noise (± 18 between two ratings). Stalemates in self-play fell
   from 134 to 72 a generation and draws from 28% to 26%.
+
+### Self-play learning-rate sweep: generation 1's games
+
+`selfplay_lr_sweep.sh` on 2026-12-17, 06:14 to 10:12: the starting network
+fine-tuned on generation 1's 12,000 games again, with the same seed, at higher
+learning rates and with more passes. The held-out columns are on self-play
+games from the same batch that no arm trained on.
+
+| peak learning rate × passes | ladder (policy alone) | duel vs start (searching) | wins / draws / losses | held-out value loss | held-out search loss |
+|---|---|---|---|---|---|
+| 1e-4 × 1 (generation 1) | 1683 ± 13 | +34 ± 26 (54.9%) | 136 / 167 / 97 | 0.649 | 1.628 |
+| 3e-4 × 1 | 1690 ± 13 | +50 ± 27 (57.1%) | 155 / 147 / 98 | 0.648 | 1.621 |
+| 1e-3 × 1 | 1686 ± 13 | +53 ± 27 (57.6%) | 158 / 145 / 97 | 0.655 | 1.627 |
+| 1e-3 × 3 | 1681 ± 13 | **−70 ± 27 (40.1%)** | 88 / 145 / 167 | **0.774** | 1.645 |
+
+- **The policy alone doesn't care.** All four ladder ratings are within 9
+  points of each other, well inside the noise.
+- **One pass at 3e-4 or 1e-3 may help the search a little:** +50 and +53
+  against +34. Each difference is within its ± 37, but both point the same
+  way.
+- **Three passes ruin the network for search,** 70 points *below* the start,
+  while its policy is as good as the others'. The value head memorised the
+  12,000 games' results: its loss on held-out games rose from 0.65 to 0.77.
+  Every position of a game shares that game's one result, so 1.2M positions
+  hold only 12,000 independent outcomes. The original AlphaGo hit the same
+  problem and trained its value network on one position per game.
+- So each batch of games supports about one pass. A higher learning rate is
+  cheap to try, but more Elo per hour has to come mostly from more games.
