@@ -361,3 +361,59 @@ both sides searching 400 nodes a move:
   search already finds most of what the targets teach, and the value head,
   which the search leans on, was trained on the same game results as before.
   Smaller gains than about 25 points need more than 400 games to see.
+
+### Self-play: 10 × 128, 400 nodes, 4 generations
+
+`selfplay_run.sh runs/2026-11-10x128/model-00601.7M.pt 400 4 12000`,
+2026-12-16 11:33 to 2026-12-17 06:14 (18 h 40 min). Each generation's network
+played 12,000 games against itself at 400 nodes a move, 8 processes sharing the
+GPU, in about 3 h 22 min; the fine-tune (one epoch at 1e-4 over the last two
+generations' games) took 1–2 minutes, the ladder 25 and the duel 51. In all,
+48,000 games and 4.88M training positions, about the reanalyse pilot's search
+budget.
+
+| generation | ladder (policy alone) | 1320 / 1500 / 1700 / 1900 | duel vs start (searching) | wins / draws / losses |
+|---|---|---|---|---|
+| start | 1662 ± 13 | 87% / 68% / 42% / 27% | | |
+| 1 | 1683 ± 13 | 88% / 68% / 44% / 33% | +34 ± 26 (54.9%) | 136 / 167 / 97 |
+| 2 | 1699 ± 13 | 90% / 67% / 48% / 34% | +43 ± 28 (56.1%) | 155 / 139 / 106 |
+| 3 | 1716 ± 13 | 88% / 71% / 51% / 35% | +47 ± 27 (56.8%) | 156 / 142 / 102 |
+| 4 | **1713 ± 13** | 89% / 71% / 48% / 37% | **+60 ± 27 (58.5%)** | 160 / 148 / 92 |
+
+On the 99k held-out human positions (the agreement is with the starting
+network's 400-node search, the reanalyse targets):
+
+| generation | human move match | agrees with start's search | value accuracy |
+|---|---|---|---|
+| start | 55.98% | 78.99% | 61.2% |
+| 1 | 55.42% | 78.28% | 52.9% |
+| 2 | 55.11% | 77.90% | 52.9% |
+| 3 | 54.48% | 76.67% | 54.4% |
+| 4 | 53.99% | 75.59% | 54.5% |
+
+The games each generation played (the start played generation 1's):
+
+| games | white wins | draws | black wins | half-moves | positions kept |
+|---|---|---|---|---|---|
+| 1 | 39.2% | 28.2% | 32.6% | 104.1 | 1,229,452 |
+| 2 | 38.9% | 27.8% | 33.3% | 102.6 | 1,212,523 |
+| 3 | 40.0% | 26.5% | 33.5% | 103.3 | 1,220,956 |
+| 4 | 40.4% | 26.1% | 33.5% | 102.6 | 1,213,110 |
+
+- **Self-play gains in both ways of playing.** Without search the policy rose
+  51 points (± 18) over four generations, a straight-line fit gives +14 ± 4 a
+  generation, about 3 points per hour of fatman. With search on both sides it
+  beats the start by 60 ± 27, rising every generation. The reanalyse pilot,
+  with the same search budget, reached 1690 and +6.
+- **The difference is the value head.** Reanalyse trained it on human results
+  as before; self-play trains it on the network's own games. It learned their
+  draw rate in one generation (it gives a draw 31% on human positions, up from
+  11%, against 26% draws in self-play and 12% in the human games), which costs
+  value accuracy on human games (61.2% to 52.9%) but not strength: that
+  settled after one generation and recovered a little.
+- **It moves away from human play steadily,** about half a point of human move
+  match a generation, and away from the start's own search faster. Neither is
+  the goal; the ladder and the duel are.
+- **No sign of a ceiling yet with search;** the ladder's gen 3 to 4 step (−3)
+  is within its noise (± 18 between two ratings). Stalemates in self-play fell
+  from 134 to 72 a generation and draws from 28% to 26%.
