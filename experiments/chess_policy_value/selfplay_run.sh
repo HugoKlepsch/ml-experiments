@@ -12,8 +12,9 @@
 #    for g = 1) plays <games> games against itself at <nodes> nodes a move, into
 #    data/<run>-sp<nodes>/games-<g>
 # 2. fine-tune that network on the games of the last two generations, one epoch
-#    at a learning rate of 1e-4 as in the reanalyse pilot: the policy toward the
-#    search's visit shares, the value toward who won, in runs/<run>-sp<nodes>/gen-<g>
+#    at a peak learning rate of $LR (default 1e-4, as in the reanalyse pilot):
+#    the policy toward the search's visit shares, the value toward who won, in
+#    runs/<run>-sp<nodes>/gen-<g>
 # 3. score it on reanalyse.py's held-out human positions if they exist (human
 #    move match, agreement with the first network's search, value accuracy on
 #    human results) into runs/<run>-sp<nodes>/human-eval.jsonl
@@ -21,7 +22,14 @@
 # 5. a duel against the starting checkpoint, both searching <nodes> nodes a
 #    move, 400 games, in duels.jsonl
 #
-# Every step is skipped if its output exists, so running it again resumes.
+# Every step is skipped if its output exists, so running it again resumes, and
+# running it with more generations continues the run from its last network
+# (still dueling the starting checkpoint). LR applies only to fine-tunes that
+# haven't run yet, so a continuation can change it:
+#
+#     LR=3e-4 setsid nohup ./selfplay_run.sh runs/2026-11-10x128/model-00601.7M.pt 400 8 12000 \
+#         >> runs/2026-11-10x128-sp400.log 2>&1 < /dev/null &
+#
 # Extra arguments go to selfplay.py play (e.g. --sample-plies 30).
 # LADDER_GAMES and DUEL_GAMES change the evaluation's size, for a quick trial.
 set -eo pipefail
@@ -38,6 +46,7 @@ human=data/$base-re$nodes                 # reanalyse.py's output, if the pilot 
 window=2
 ladder_games=${LADDER_GAMES:-1000}
 duel_games=${DUEL_GAMES:-400}
+lr=${LR:-1e-4}
 mkdir -p "runs/$name"
 
 final() { ls "$1"/model-*.pt | sort | tail -1; }
@@ -58,7 +67,7 @@ for ((g = 1; g <= generations; g++)); do
     fi
 
     if [ ! -f "$run/done.json" ]; then
-        echo "== fine-tune $gen $(date)"
+        echo "== fine-tune $gen at $lr $(date)"
         dirs=()
         for ((w = g - window + 1; w <= g; w++)); do
             if ((w >= 1)); then dirs+=("data/$name/games-$(printf "%02d" "$w")"); fi
@@ -66,7 +75,7 @@ for ((g = 1; g <= generations; g++)); do
         resume=()
         [ -f "$run/last.pt" ] && resume=(--resume)
         python -m chess_policy_value.train --data "${dirs[@]}" --run "$run" --init "$net" --target search \
-            --epochs 1 --lr 1e-4 --warmup 200 --pool-shards 64 --compile "${resume[@]}"
+            --epochs 1 --lr "$lr" --warmup 200 --pool-shards 64 --compile "${resume[@]}"
     fi
     net=$(final "$run")
 
