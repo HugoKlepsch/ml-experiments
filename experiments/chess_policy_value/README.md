@@ -143,6 +143,20 @@ setsid nohup ./selfplay_lr_sweep.sh runs/2026-11-10x128/model-00601.7M.pt \
     data/2026-11-10x128-re400 > runs/2026-11-10x128-sp400/lr-sweep.log 2>&1 < /dev/null &
 ```
 
+A bigger network costs about six times as much per position, so its own
+self-play would take a day a generation. `selfplay_transfer.sh` asks first
+whether it learns more from the same games: it fine-tunes another checkpoint on
+the games a self-play run already played, once on generation 1's games alone
+(the 10 × 128's own generation 1 learned from exactly those) and once on every
+generation's, then rates each on the ladder and against the checkpoint it
+started from:
+
+```bash
+setsid nohup ./selfplay_transfer.sh runs/2026-11-20x256/model-00601.7M.pt \
+    2026-11-10x128-sp400 8 data/2026-11-10x128-re400 \
+    > runs/2026-11-20x256-from-sp400.log 2>&1 < /dev/null &
+```
+
 ## Speed and size on fatman
 
 Measured on 2026-12-12 (RTX 2080, Ryzen 7 7700X):

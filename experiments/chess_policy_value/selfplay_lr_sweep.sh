@@ -2,9 +2,10 @@
 # Learning-rate sweep for self-play's fine-tune: fine-tune one checkpoint on one
 # generation's self-play games at several learning rates and numbers of passes,
 # then rate each the way selfplay_run.sh rates a generation. Meant for fatman,
-# started detached from the experiment directory with the checkpoint, the games,
-# an output directory, the node count the games were played at and, optionally,
-# reanalyse.py's held-out human positions:
+# started detached from the experiment directory with the checkpoint, the games
+# (one directory, or several separated by commas), an output directory, the
+# node count the games were played at and, optionally, reanalyse.py's held-out
+# human positions:
 #
 #     setsid nohup ./selfplay_lr_sweep.sh runs/2026-11-10x128/model-00601.7M.pt \
 #         data/2026-11-10x128-sp400/games-01 runs/2026-11-10x128-sp400/lr-sweep 400 \
@@ -22,9 +23,16 @@
 # 4. a duel of each arm against the checkpoint, both searching <nodes> nodes a
 #    move, 400 games, in duels.jsonl
 # The ladders all run before the duels, so the cheaper results come in first.
-# ARMS, LADDER_GAMES and DUEL_GAMES change the defaults, for a quick trial.
+# ARMS, LADDER_GAMES and DUEL_GAMES change the defaults, for a quick trial;
+# LADDER_GAMES=0 or DUEL_GAMES=0 skips that step, so running the script again
+# without it adds it later.
+#
+# The checkpoint needn't be the one that played the games: fine-tuning
+# 2026-11-20x256's final checkpoint on the 10 x 128's self-play games tests
+# whether the bigger network learns more from the same games.
 set -eo pipefail
-model=$1 games=$2 out=$3 nodes=$4 human=${5:-}
+model=$1 out=$3 nodes=$4 human=${5:-}
+IFS=, read -ra games <<< "$2"
 cd "$(dirname "$0")"
 source ../../setup.bash >/dev/null  # before set -u, which setup.bash isn't written for
 set -u
@@ -45,7 +53,7 @@ for arm in "${arms[@]}"; do
         echo "== fine-tune ${arm%%:*} x${arm##*:} $(date)"
         resume=()
         [ -f "$run/last.pt" ] && resume=(--resume)
-        python -m chess_policy_value.train --data "$games" --run "$run" --init "$model" --target search \
+        python -m chess_policy_value.train --data "${games[@]}" --run "$run" --init "$model" --target search \
             --epochs "${arm##*:}" --lr "${arm%%:*}" --warmup 200 --pool-shards 64 --compile "${resume[@]}"
     fi
 done
@@ -60,7 +68,7 @@ fi
 
 for arm in "${arms[@]}"; do
     run=$(arm_dir "$arm")
-    if [ ! -f "$run/matches-eval.jsonl" ]; then
+    if ((ladder_games > 0)) && [ ! -f "$run/matches-eval.jsonl" ]; then
         echo "== ladder ${arm%%:*} x${arm##*:} $(date)"
         python -m chess_policy_value.match "$(final "$run")" --openings "$data" --games "$ladder_games" \
             --log matches-eval.jsonl --pgn
@@ -69,7 +77,7 @@ done
 
 for arm in "${arms[@]}"; do
     run=$(arm_dir "$arm")
-    if [ ! -f "$run/duels.jsonl" ]; then
+    if ((duel_games > 0)) && [ ! -f "$run/duels.jsonl" ]; then
         echo "== duel ${arm%%:*} x${arm##*:} $(date)"
         python -m chess_policy_value.duel "$(final "$run")" "$model" --openings "$data" --nodes "$nodes" \
             --games "$duel_games" --pgn
