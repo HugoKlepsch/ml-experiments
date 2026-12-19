@@ -459,3 +459,48 @@ games from the same batch that no arm trained on.
   problem and trained its value network on one position per game.
 - So each batch of games supports about one pass. A higher learning rate is
   cheap to try, but more Elo per hour has to come mostly from more games.
+
+### Self-play continued: generations 5–8 at 3e-4
+
+`LR=3e-4 selfplay_run.sh` from generation 4, 2026-12-18 09:18 to 2026-12-19
+04:22 (19 h): four more generations of 12,000 games each, everything as in
+generations 1–4 except the fine-tune's peak learning rate (3e-4, the sweep's
+best single pass, instead of 1e-4).
+
+| generation | ladder (policy alone) | 1320 / 1500 / 1700 / 1900 | duel vs start (searching) | wins / draws / losses |
+|---|---|---|---|---|
+| 4 (1e-4) | 1713 ± 13 | 89% / 71% / 48% / 37% | +60 ± 27 (58.5%) | 160 / 148 / 92 |
+| 5 | 1710 ± 13 | 89% / 72% / 50% / 34% | +69 ± 27 (59.8%) | 166 / 146 / 88 |
+| 6 | 1717 ± 13 | 90% / 71% / 49% / 37% | +50 ± 27 (57.1%) | 154 / 149 / 97 |
+| 7 | 1701 ± 13 | 87% / 70% / 49% / 34% | +37 ± 28 (55.3%) | 156 / 130 / 114 |
+| 8 | 1715 ± 13 | 89% / 69% / 52% / 36% | +68 ± 27 (59.6%) | 164 / 149 / 87 |
+
+| generation | human move match | agrees with start's search | value accuracy |
+|---|---|---|---|
+| 5 | 53.33% | 74.28% | 55.2% |
+| 6 | 52.73% | 73.11% | 55.7% |
+| 7 | 52.29% | 72.14% | 55.3% |
+| 8 | 51.79% | 70.90% | 55.0% |
+
+| games | white wins | draws | black wins | half-moves | positions kept |
+|---|---|---|---|---|---|
+| 5 | 41.3% | 25.6% | 33.1% | 102.5 | 1,211,754 |
+| 6 | 40.9% | 25.3% | 33.8% | 103.0 | 1,218,471 |
+| 7 | 41.0% | 26.2% | 32.8% | 103.0 | 1,219,117 |
+| 8 | 41.3% | 25.9% | 32.7% | 104.6 | 1,237,988 |
+
+- **Both measures levelled off.** The ladder has been flat since generation 3:
+  a straight-line fit over generations 4–8 gives −0.5 points a generation,
+  against +13.5 over generations 0–4. The duel with search averaged +56 over
+  generations 5–8 (+46 over 1–4), with a fit over 4–8 of −1.6 a generation.
+- **Generation 7's dip was noise.** Its duel fell to +37 after +69 and +50,
+  and generation 8 came back to +68. Each duel is ± 27 on its own.
+- **The higher learning rate didn't speed anything up,** but it probably isn't
+  why the climb stopped: the ladder had already flattened at generation 3,
+  before the change.
+- **The duel only measures against the start.** A flat score against the
+  start can hide later generations beating earlier ones, or self-play
+  narrowing (getting better at beating itself, not others). A direct duel of
+  generation 4 against generation 8 would separate these.
+- Human move match keeps falling about half a point a generation and value
+  accuracy on human games is flat at 55%; neither is the goal.
