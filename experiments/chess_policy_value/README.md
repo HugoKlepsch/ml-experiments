@@ -582,3 +582,47 @@ redone at 1,000 games a level (it had 100 before).
   Not the goal.
 - The bot plays the all-generations network since 2026-12-19 09:18, linked as
   `runs/2026-11-20x256-sp400-all8`.
+
+### Stockfish as teacher: 10 × 128 on 100M ChessBench positions
+
+`chessbench_run.sh` on 2026-12-19, 11:18 to 14:54: the 10 × 128 final
+fine-tuned on 100M of ChessBench's positions (a fifth of them, one pass),
+policy only, at two peak learning rates. Each fine-tune took 78 minutes at
+21,400 positions a second. "Agrees with Stockfish" is on ChessBench's 62,560
+test positions.
+
+| network | ladder (policy alone) | 1320 / 1500 / 1700 / 1900 | agrees with Stockfish | human move match |
+|---|---|---|---|---|
+| start | 1662 ± 13 | 87% / 68% / 42% / 27% | 46.4% | 56.0% |
+| 3e-4 | **1512 ± 13** | 64% / 46% / 31% / 22% | 53.2% | 47.8% |
+| 1e-3 | **1522 ± 13** | 64% / 48% / 32% / 23% | 53.2% | 47.4% |
+
+| network | wins | draws | losses | drawn by repetition or stalemate while a rook or more ahead |
+|---|---|---|---|---|
+| start | 51.2% | 9.9% | 39.0% | 4.5% |
+| 3e-4 | 15.9% | 49.0% | 35.1% | 41.3% |
+| 1e-3 | 17.6% | 47.8% | 34.7% | 39.3% |
+
+| agrees with Stockfish, by move | 1–10 | 11–20 | 21–30 | 31–40 | 41–60 | 61+ |
+|---|---|---|---|---|---|---|
+| start | 46.5% | 48.1% | 47.4% | 45.3% | 42.6% | 38.3% |
+| 3e-4 | 56.5% | 53.1% | 51.8% | 51.3% | 52.7% | 49.8% |
+
+- **150 points worse on the ladder, but it loses less.** It loses 35% of its
+  games against the start's 39%. What it gave up are wins: four in ten games
+  end drawn from positions where it is a rook or more ahead, 1,484 by
+  threefold repetition and 166 by stalemate at 3e-4.
+- **Not a data bug.** The start already agreed with Stockfish on 46% of the
+  converted positions (49% against Stockfish at depth 16 on our own held-out
+  positions in the reanalyse probe), and training raised that to 53%, most in
+  the endgame (+10 points from move 41 on), where human data is thinnest.
+- **Why it can't finish.** ChessBench labels each position on its own, from a
+  board with no game history. In a won position many moves keep the win, and
+  Stockfish's choice among them needn't make progress: it is winning either
+  way and sees the rest with search. Our network has no input saying a
+  position has occurred before, so once it shuffles it returns to the same
+  positions until the game is drawn. Human players push for mate, and the
+  human-trained network copies that. DeepMind's paper describes a similar
+  problem for its own networks in won positions and works around it with
+  Stockfish at play time.
+- The learning rate made no difference (1512 against 1522, ± 18).
