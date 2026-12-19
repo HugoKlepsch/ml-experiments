@@ -541,3 +541,44 @@ best single pass, instead of 1e-4).
   generation 4 against generation 8 would separate these.
 - Human move match keeps falling about half a point a generation and value
   accuracy on human games is flat at 55%; neither is the goal.
+
+### Self-play transfer: the 20 × 256 on the 10 × 128's games
+
+`selfplay_transfer.sh` on 2026-12-19, 04:22 to 11:18: the 20 × 256 final
+fine-tuned, one pass at a peak learning rate of 3e-4, on games the 10 × 128's
+self-play had already played. Once on generation 1's 12,000 games alone (the
+10 × 128 learned from exactly those, with the same settings, in the sweep
+above) and once on all eight generations' 96,000 games (9.3M positions).
+Each fine-tune is rated on the ladder and in a duel against the 20 × 256 it
+started from, both sides searching 400 nodes. The start's own rating was
+redone at 1,000 games a level (it had 100 before).
+
+| network, games trained on | ladder (policy alone) | gain | 1320 / 1500 / 1700 / 1900 | duel vs its start (searching) | wins / draws / losses |
+|---|---|---|---|---|---|
+| 10 × 128, start | 1662 ± 13 | | | | |
+| 10 × 128, generation 1 | 1690 ± 13 | +28 | | +50 ± 27 (57.1%) | 155 / 147 / 98 |
+| 10 × 128, its own 8 generations (generation 8) | 1715 ± 13 | +53 | 89% / 69% / 52% / 36% | +68 ± 27 (59.6%) | 164 / 149 / 87 |
+| 20 × 256, start | 1741 ± 13 | | 91% / 74% / 54% / 37% | | |
+| 20 × 256, generation 1 | 1774 ± 13 | +33 | 93% / 76% / 57% / 43% | +79 ± 27 (61.1%) | 168 / 153 / 79 |
+| 20 × 256, all 8 generations | **1805 ± 13** | **+64** | 94% / 79% / 62% / 46% | +55 ± 28 (57.9%) | 162 / 139 / 99 |
+
+- **Per game, the bigger network learns a little more, not five times more.**
+  From the same 12,000 games it gained +33 on the ladder against +28, and +79
+  with search against +50. Neither difference is outside the noise (± 26 and
+  ± 38), though both point the same way. Its own self-play would take about
+  five times as long per generation, so on this evidence it is not worth it yet.
+- **Training it on the small network's games is cheap and works.** All eight
+  generations' games took 43 minutes of training and gave +64 on the ladder:
+  1805, the best policy-alone rating so far, and 90 above the 10 × 128's own
+  generation 8, which had played those games (the 20 × 256 started 79 above
+  the 10 × 128). This is the KataGo route: a
+  small network generates the games, a bigger one learns from them.
+- **More games helped the ladder but not the duel.** +64 against +33 on the
+  ladder, but +55 against +79 with search, a difference within its ± 39. The
+  duel only compares each arm with the start, and one pass at 3e-4 over 9.3M
+  positions moves the network further than over 1.2M, so the value head may
+  have drifted further from what the search needs. Unresolved.
+- Human move match fell from 57.6% to 56.7% (generation 1) and 54.3% (all 8).
+  Not the goal.
+- The bot plays the all-generations network since 2026-12-19 09:18, linked as
+  `runs/2026-11-20x256-sp400-all8`.
