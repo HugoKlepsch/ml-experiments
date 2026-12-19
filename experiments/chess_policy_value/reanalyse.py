@@ -41,7 +41,6 @@ import argparse
 import itertools
 import json
 import math
-import os
 import shutil
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -57,7 +56,7 @@ from .encoding import decode_board, encode_board, encode_move
 from .lichess_bot.engine import Evaluation, Network
 from .lichess_bot.search import _PENDING, Node, Tree, _backup, _select, _undo, outcome
 from .model import load_model
-from .preprocess import FIELDS
+from .preprocess import FIELDS, write_shard
 
 TOP_MOVES = 16
 TARGET_FIELDS = {
@@ -264,10 +263,7 @@ def reanalyse_shard(task) -> dict:
             targets(root.moves, tree, board.turn == chess.BLACK)
         nodes += tree.nodes
     out = Path(out)
-    partial = out.with_name(f"partial-{out.name}")  # not matched by shard_paths()'s <split>-*.npz
-    with open(partial, "wb") as f:
-        np.savez(f, **written)
-    os.replace(partial, out)
+    write_shard(out, written)
     return {"shard": out.name, "positions": len(kept), "nodes": nodes, "seconds": time.monotonic() - start}
 
 

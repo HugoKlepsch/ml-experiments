@@ -27,6 +27,9 @@ UNDERPROMOTIONS = (chess.KNIGHT, chess.BISHOP, chess.ROOK)
 
 # Value-head classes, from the point of view of the side to move.
 WIN, DRAW, LOSS = 0, 1, 2
+# A position with no game result (e.g. chessbench.py's): PyTorch's cross-entropy
+# skips targets of -100 by default, so the value loss ignores these rows.
+NO_RESULT = -100
 
 
 def _flip(square: int, black: bool) -> int:

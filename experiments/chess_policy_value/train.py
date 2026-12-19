@@ -16,6 +16,10 @@ fine-tuning it:
     python -m chess_policy_value.train --data data/2026-11-10x128-re400 --run runs/2026-11-10x128-re400-search \
         --init runs/2026-11-10x128/model-00601.7M.pt --target search --epochs 1 --lr 1e-4 --warmup 200
 
+chessbench.py's shards teach it Stockfish's move instead of a human's. They carry
+no game result, so train on them with --value-weight 0, which trains the policy
+and leaves the value head as it is.
+
 Every --eval-every positions it scores the held-out games, writes a line to
 eval.jsonl, and saves the weights as model-NNNNN.NM.pt (millions of positions
 seen) for match.py to play against Stockfish. It also keeps last.pt, with the
@@ -88,7 +92,10 @@ class Trainer:
         self.device = device
         self.amp = device.type == "cuda"
         self.forward_model = torch.compile(self.model) if compile else self.model
-        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=weight_decay)
+        # With no value loss the value head gets no gradient, but AdamW's weight
+        # decay would still shrink it: leave it out of the optimizer instead.
+        params = [p for name, p in self.model.named_parameters() if value_weight or not name.startswith("value.")]
+        self.optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
         self.value_weight = value_weight
         self.search_weight = search_weight
@@ -185,7 +192,8 @@ def main() -> None:
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-2)
     p.add_argument("--warmup", type=int, default=2000, help="warm-up steps")
-    p.add_argument("--value-weight", type=float, default=1.0)
+    p.add_argument("--value-weight", type=float, default=1.0,
+                   help="the value loss's weight; 0 trains the policy only and leaves the value head as it is")
     p.add_argument("--blocks", type=int, default=10)
     p.add_argument("--channels", type=int, default=128)
     p.add_argument("--eval-every", type=int, default=25_000_000, help="positions between evaluations")

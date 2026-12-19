@@ -54,6 +54,19 @@ FIELDS = {
 }
 
 
+
+def write_shard(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    """Save a shard's arrays, compressed, so readers never see a half-written one.
+
+    Compression takes a shard from 77 to about 9 bytes a position: rows of one
+    game sit together and differ by a move. np.load reads both kinds.
+    """
+    partial = path.with_name(f"partial-{path.name}")  # not matched by shard_paths()'s <split>-*.npz
+    with open(partial, "wb") as f:
+        np.savez_compressed(f, **arrays)
+    os.replace(partial, path)
+
+
 @dataclass(frozen=True)
 class GameFilter:
     """Which games to learn from.
@@ -208,11 +221,7 @@ class ShardWriter:
         return {k: np.concatenate([b[k] for b in self.buffer]) for k in FIELDS}
 
     def _write(self, arrays: dict[str, np.ndarray]) -> None:
-        path = self.out_dir / f"{self.prefix}-{self.shards:05d}.npz"
-        tmp = path.with_suffix(".tmp")
-        with open(tmp, "wb") as f:
-            np.savez(f, **arrays)
-        os.replace(tmp, path)  # readers never see a half-written shard
+        write_shard(self.out_dir / f"{self.prefix}-{self.shards:05d}.npz", arrays)
         self.shards += 1
         self.rows += len(arrays["move"])
 

@@ -28,7 +28,10 @@ supervised instead of by self-play:
 `preprocess.py` keeps games where both players are rated 2000+, the time control
 is blitz or slower (base + 40 × increment ≥ 180 s), and the game ended on the
 board. Time forfeits, bots and games from set-up positions are dropped. Every
-position becomes one row of 74 bytes in `.npz` shards. Games are split 99 / 1
+position becomes one row of 77 bytes in compressed `.npz` shards, which take
+about 9 bytes a position on disk: rows of one game sit together and differ by
+one move. Shards written before 2026-12-19 were uncompressed;
+`python -m chess_policy_value.recompress <dirs>` rewrites them in place. Games are split 99 / 1
 into train and test by a hash of their Lichess id, so no game is on both sides.
 
 For November 2026, 4.45% of the month's 95.1M games passed the filter: 4.23M
@@ -156,6 +159,40 @@ setsid nohup ./selfplay_transfer.sh runs/2026-11-20x256/model-00601.7M.pt \
     2026-11-10x128-sp400 8 data/2026-11-10x128-re400 \
     > runs/2026-11-20x256-from-sp400.log 2>&1 < /dev/null &
 ```
+
+## Stockfish as teacher: ChessBench
+
+A policy copying humans can only get as good as the humans; one copying
+Stockfish has a stronger teacher. DeepMind's
+[ChessBench](https://github.com/google-deepmind/searchless_chess) (data under
+CC BY 4.0) has already labelled 528M positions from Lichess games of February
+2023 with Stockfish 16's best move at 50 ms a position.
+`chessbench.py` turns its `behavioral_cloning_data.bag` into our shards, with
+Stockfish's move as the policy target. The positions carry no game result, so
+`result` is `NO_RESULT`, which the value loss skips, and `train.py
+--value-weight 0` trains the policy alone and leaves the value head's weights
+as they were.
+
+```bash
+# 36.3 GB, from https://storage.googleapis.com/searchless_chess/data/train/behavioral_cloning_data.bag
+python -m chess_policy_value.chessbench data/chessbench/train-bc/behavioral_cloning_data.bag \
+    data/chessbench-bc --split train --workers 10
+python -m chess_policy_value.chessbench data/chessbench/test/behavioral_cloning_data.bag \
+    data/chessbench-bc --split test
+setsid nohup ./chessbench_run.sh > runs/chessbench.log 2>&1 < /dev/null &
+```
+
+`chessbench_run.sh` fine-tunes the 10 × 128's final checkpoint on 100M of those
+positions at peak learning rates of 3e-4 and 1e-3, then the 20 × 256's at
+whichever rate rated higher, and rates each on the ladder. It also scores each
+network on ChessBench's 62,560 test positions (how often its top move is
+Stockfish's) and on held-out human positions. The networks go in
+`runs/chessbench/`, out of the Lichess bot's sight until linked.
+
+ChessBench also has every legal move's value for 15.3B (position, move) pairs,
+which teaches more than the best move alone in DeepMind's paper, but those
+records are shuffled across 2,148 files (about 1.1 TB), so using them means
+downloading all of it and regrouping by position.
 
 ## Speed and size on fatman
 

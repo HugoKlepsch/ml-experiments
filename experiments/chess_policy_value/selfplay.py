@@ -43,7 +43,6 @@ with the first network's search, and the value head against human results.
 import argparse
 import json
 import math
-import os
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -58,7 +57,7 @@ from .data import load_shards, shard_paths
 from .encoding import decode_board, encode_board, encode_move, result_for_mover
 from .match import game_end
 from .model import load_model
-from .preprocess import FIELDS
+from .preprocess import FIELDS, write_shard
 from .reanalyse import TARGET_FIELDS, load_network, search_choice, search_many, targets
 
 SHARD_FIELDS = {**FIELDS, **TARGET_FIELDS}
@@ -164,13 +163,6 @@ def _arrays(rows: list[dict]) -> dict[str, np.ndarray]:
     return out
 
 
-def _save(path: Path, arrays: dict[str, np.ndarray]) -> None:
-    partial = path.with_name(f"partial-{path.name}")  # not matched by shard_paths()'s <split>-*.npz
-    with open(partial, "wb") as f:
-        np.savez(f, **arrays)
-    os.replace(partial, path)
-
-
 def game_pgn(game: _Game, label: str) -> str:
     board = chess.Board(game.start_fen)
     for move in game.board.move_stack:
@@ -206,8 +198,8 @@ def play_chunk(task) -> dict:
     for game in finished:
         rows["test" if game.id % test_every == 0 else "train"].extend(game.rows)
     nodes = sum(row["nodes"] for game in finished for row in game.rows)
-    _save(out / f"test-{index:05d}.npz", _arrays(rows["test"]))
-    _save(out / f"train-{index:05d}.npz", _arrays(rows["train"]))  # written last: marks the chunk done
+    write_shard(out / f"test-{index:05d}.npz", _arrays(rows["test"]))
+    write_shard(out / f"train-{index:05d}.npz", _arrays(rows["train"]))  # written last: marks the chunk done
     records = [{"game": g.id, "start": g.start_fen, "moves": [m.uci() for m in g.board.move_stack],
                 "result": g.result, "ending": g.ending, "plies": g.plies, "kept": len(g.rows)} for g in finished]
     return {"chunk": index, "games": records, "pgn": "".join(game_pgn(g, label) for g in finished),
