@@ -583,12 +583,13 @@ redone at 1,000 games a level (it had 100 before).
 - The bot plays the all-generations network since 2026-12-19 09:18, linked as
   `runs/2026-11-20x256-sp400-all8`.
 
-### Stockfish as teacher: 10 × 128 on 100M ChessBench positions
+### Stockfish as teacher: 100M ChessBench positions
 
-`chessbench_run.sh` on 2026-12-19, 11:18 to 14:54: the 10 × 128 final
+`chessbench_run.sh` on 2026-12-19, 11:18 to 23:08: the 10 × 128 final
 fine-tuned on 100M of ChessBench's positions (a fifth of them, one pass),
-policy only, at two peak learning rates. Each fine-tune took 78 minutes at
-21,400 positions a second. "Agrees with Stockfish" is on ChessBench's 62,560
+policy only, at two peak learning rates, then the 20 × 256 final at 1e-3.
+Each 10 × 128 fine-tune took 78 minutes at 21,400 positions a second, the
+20 × 256's 7.5 hours at 3,690. "Agrees with Stockfish" is on ChessBench's 62,560
 test positions.
 
 | network | ladder (policy alone) | 1320 / 1500 / 1700 / 1900 | agrees with Stockfish | human move match |
@@ -596,17 +597,23 @@ test positions.
 | start | 1662 ± 13 | 87% / 68% / 42% / 27% | 46.4% | 56.0% |
 | 3e-4 | **1512 ± 13** | 64% / 46% / 31% / 22% | 53.2% | 47.8% |
 | 1e-3 | **1522 ± 13** | 64% / 48% / 32% / 23% | 53.2% | 47.4% |
+| 20 × 256 start | 1741 ± 13 | 91% / 74% / 54% / 37% | 47.5% | 57.6% |
+| 20 × 256, 1e-3 | **1579 ± 13** | 68% / 53% / 38% / 31% | 56.2% | 48.1% |
 
 | network | wins | draws | losses | drawn by repetition or stalemate while a rook or more ahead |
 |---|---|---|---|---|
 | start | 51.2% | 9.9% | 39.0% | 4.5% |
 | 3e-4 | 15.9% | 49.0% | 35.1% | 41.3% |
 | 1e-3 | 17.6% | 47.8% | 34.7% | 39.3% |
+| 20 × 256 start | 58.8% | 10.5% | 30.7% | 5.1% |
+| 20 × 256, 1e-3 | 20.3% | 54.2% | 25.5% | 45.7% |
 
 | agrees with Stockfish, by move | 1–10 | 11–20 | 21–30 | 31–40 | 41–60 | 61+ |
 |---|---|---|---|---|---|---|
 | start | 46.5% | 48.1% | 47.4% | 45.3% | 42.6% | 38.3% |
 | 3e-4 | 56.5% | 53.1% | 51.8% | 51.3% | 52.7% | 49.8% |
+| 20 × 256 start | 46.8% | 49.4% | 49.0% | 46.6% | 43.5% | 38.4% |
+| 20 × 256, 1e-3 | 58.8% | 56.4% | 55.6% | 54.0% | 54.8% | 52.1% |
 
 - **150 points worse on the ladder, but it loses less.** It loses 35% of its
   games against the start's 39%. What it gave up are wins: four in ten games
@@ -626,3 +633,7 @@ test positions.
   problem for its own networks in won positions and works around it with
   Stockfish at play time.
 - The learning rate made no difference (1512 against 1522, ± 18).
+- **The 20 × 256 does the same, more so.** It learned more from Stockfish
+  (56.2% agreement against the 10 × 128's 53.2%) and its losses fell further,
+  from 30.7% to 25.5%, but it drew 46% of its games from a rook or more ahead
+  and fell 162 points to 1579.
