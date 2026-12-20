@@ -8,7 +8,12 @@ from pathlib import Path
 import chess
 import chess.pgn
 
-from chess_policy_value.match import PolicyPlayer, fit_rating, game_record, play_game, run_matches, sample_openings
+import torch
+
+from chess_policy_value.encoding import NUM_MOVES, encode_move
+from chess_policy_value.match import (
+    PolicyPlayer, fit_rating, game_record, material_lead, play_game, run_matches, sample_openings,
+)
 from chess_policy_value.model import ChessNet, save_model
 from chess_policy_value.preprocess import preprocess
 from chess_policy_value.tests.test_preprocess import GOOD_MOVES, game
@@ -99,6 +104,61 @@ class GameTest(unittest.TestCase):
             move = player.choose(board)
             self.assertIn(move, board.legal_moves)
             board.push(move)
+
+
+
+class Preferring:
+    """A stand-in network whose policy ranks the given UCI moves first, in order."""
+
+    def __init__(self, *ucis):
+        self.ucis = ucis
+
+    def __call__(self, squares, meta, rule50):
+        logits = torch.zeros(1, NUM_MOVES)
+        for rank, uci in enumerate(self.ucis):
+            move = chess.Move.from_uci(uci)
+            logits[0, encode_move(move, black_to_move=False)] = 10.0 - rank
+        return logits, torch.zeros(1, 3)
+
+
+def board_after(fen: str, *ucis: str) -> chess.Board:
+    board = chess.Board(fen)
+    for uci in ucis:
+        board.push_uci(uci)
+    return board
+
+
+class AvoidDrawsTest(unittest.TestCase):
+    QUEEN_UP = "k7/3Q4/1K6/8/8/8/8/8 w - - 0 1"  # Qc7 stalemates, Qd8 mates
+    ROOK_UP = "7k/8/8/8/8/8/8/R5K1 w - - 0 1"
+    LEVEL = "7k/p7/8/8/8/8/P7/6K1 w - - 0 1"
+
+    def test_material_lead_is_from_the_movers_side(self):
+        self.assertEqual(material_lead(chess.Board(self.QUEEN_UP)), 9)
+        self.assertEqual(material_lead(chess.Board(self.QUEEN_UP.replace(" w ", " b "))), -9)
+        self.assertEqual(material_lead(chess.Board(self.LEVEL)), 0)
+
+    def test_skips_a_stalemate_when_ahead(self):
+        board = chess.Board(self.QUEEN_UP)
+        net = Preferring("d7c7", "d7d8")
+        self.assertEqual(PolicyPlayer(net).choose(board).uci(), "d7c7")
+        self.assertEqual(PolicyPlayer(net, avoid_draws=True).choose(board).uci(), "d7d8")
+
+    def test_skips_a_repeated_position_when_ahead(self):
+        board = board_after(self.ROOK_UP, "a1a2", "h8g8", "a2a1", "g8h8")
+        net = Preferring("a1a2", "a1a7")
+        self.assertEqual(PolicyPlayer(net).choose(board).uci(), "a1a2")
+        self.assertEqual(PolicyPlayer(net, avoid_draws=True).choose(board).uci(), "a1a7")
+        self.assertEqual(len(board.move_stack), 4)  # the board is left as it was
+
+    def test_a_new_position_is_played_as_usual(self):
+        board = chess.Board(self.ROOK_UP)
+        self.assertEqual(PolicyPlayer(Preferring("a1a2"), avoid_draws=True).choose(board).uci(), "a1a2")
+
+    def test_level_material_keeps_the_repetition(self):
+        board = board_after(self.LEVEL, "g1f1", "h8g8", "f1g1", "g8h8")
+        net = Preferring("g1f1", "g1h1")
+        self.assertEqual(PolicyPlayer(net, avoid_draws=True).choose(board).uci(), "g1f1")
 
 
 @unittest.skipUnless(shutil.which("stockfish"), "stockfish not installed")

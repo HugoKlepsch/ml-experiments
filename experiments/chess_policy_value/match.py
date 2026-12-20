@@ -4,7 +4,10 @@
     python -m chess_policy_value.match --watch runs/nov-10x128 --openings data/2026-11
 
 The network plays its policy head's most likely legal move, with no search at
-all. Stockfish plays with UCI_LimitStrength at each of the --elos levels. Every
+all. With --avoid-draws, when it is ahead by two pawns' worth of material or
+more, it skips moves that stalemate, repeat an earlier position or otherwise
+let the game be drawn, and plays its most likely move that doesn't (see
+PolicyPlayer). Stockfish plays with UCI_LimitStrength at each of the --elos levels. Every
 opening (the position after four moves of a held-out game) is played twice, once
 with each colour, and the same openings are used for every checkpoint so that
 checkpoints are compared on equal terms.
@@ -85,11 +88,47 @@ def fit_rating(games: list[tuple[float, float]]) -> tuple[float, float]:
     return rating, 1 / math.sqrt(information)
 
 
-class PolicyPlayer:
-    """Plays the policy head's most likely legal move."""
+PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
+AVOID_DRAWS_LEAD = 2  # material lead, in pawns, from which avoid_draws applies
 
-    def __init__(self, model):
+
+def material_lead(board: chess.Board) -> int:
+    """The side to move's material minus the opponent's, in pawns."""
+    return sum(
+        value * (len(board.pieces(piece, board.turn)) - len(board.pieces(piece, not board.turn)))
+        for piece, value in PIECE_VALUES.items()
+    )
+
+
+def gives_up_win(board: chess.Board, move: chess.Move) -> bool:
+    """Whether `move` stalemates, repeats a position from earlier in the game, or otherwise lets it be drawn."""
+    board.push(move)
+    try:
+        return (
+            board.is_stalemate()
+            or board.is_insufficient_material()
+            or board.is_repetition(2)
+            or board.halfmove_clock >= 100
+        )
+    finally:
+        board.pop()
+
+
+class PolicyPlayer:
+    """Plays the policy head's most likely legal move.
+
+    With avoid_draws, a player at least AVOID_DRAWS_LEAD pawns of material ahead
+    passes over moves that give up the win (gives_up_win) and plays its most
+    likely move that doesn't, if there is one. The network sees no game history,
+    so it can't tell that a position has occurred before; a network that has
+    learned to shuffle in won positions otherwise walks into threefold
+    repetition. Behind or level, it plays as without the rule, repetitions
+    included.
+    """
+
+    def __init__(self, model, avoid_draws: bool = False):
         self.model = model
+        self.avoid_draws = avoid_draws
 
     @torch.no_grad()
     def choose(self, board: chess.Board) -> chess.Move:
@@ -100,7 +139,14 @@ class PolicyPlayer:
             torch.tensor([rule50], dtype=torch.uint8),
         )
         indices, moves = legal_move_indices(board)
-        return moves[int(torch.argmax(policy_logits[0, torch.from_numpy(indices)]))]
+        logits = policy_logits[0, torch.from_numpy(indices)]
+        if not (self.avoid_draws and material_lead(board) >= AVOID_DRAWS_LEAD):
+            return moves[int(torch.argmax(logits))]
+        order = torch.argsort(logits, descending=True).tolist()
+        for i in order:
+            if not gives_up_win(board, moves[i]):
+                return moves[i]
+        return moves[order[0]]
 
 
 def game_end(board: chess.Board):
@@ -173,11 +219,11 @@ def sample_openings(data_dirs, count: int, ply: int = 8, seed: int = 0) -> list[
 _player = None
 
 
-def _start_worker(model_path: str) -> None:
+def _start_worker(model_path: str, avoid_draws: bool) -> None:
     global _player
     torch.set_num_threads(1)
     model, _ = load_model(model_path, "cpu")
-    _player = PolicyPlayer(model)
+    _player = PolicyPlayer(model, avoid_draws)
 
 
 def _play_task(task):
@@ -201,7 +247,7 @@ def elo_range(stockfish: str) -> tuple[int, int]:
 
 
 def run_matches(model_path: Path, openings: list[str], elos, stockfish: str, movetime: float, workers: int,
-                pgn: Path | None = None) -> dict:
+                pgn: Path | None = None, avoid_draws: bool = False) -> dict:
     """Play every opening with both colours at every level; with `pgn`, append the games there."""
     start = time.monotonic()
     tasks = [(elo, fen, white, movetime, stockfish) for elo in elos for fen in openings for white in (True, False)]
@@ -210,7 +256,7 @@ def run_matches(model_path: Path, openings: list[str], elos, stockfish: str, mov
     plies = []
     games = []
     records = []
-    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(str(model_path),)) as pool:
+    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(str(model_path), avoid_draws)) as pool:
         for elo, fen, white, score, moves, ending in pool.map(_play_task, tasks, chunksize=1):
             level = per_level[elo]
             level["games"] += 1
@@ -235,6 +281,7 @@ def run_matches(model_path: Path, openings: list[str], elos, stockfish: str, mov
         "endings": endings,
         "mean_plies": round(float(np.mean(plies)), 1),
         "movetime": movetime,
+        "avoid_draws": avoid_draws,
         "seconds": round(time.monotonic() - start, 1),
     }
 
@@ -252,6 +299,8 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log", default="matches.jsonl", help="results file, in the model's or run's directory")
     p.add_argument("--pgn", action="store_true", help="also save every game, next to the log with a .pgn suffix")
+    p.add_argument("--avoid-draws", action="store_true",
+                   help=f"when {AVOID_DRAWS_LEAD}+ pawns of material ahead, skip moves that let the game be drawn")
     args = p.parse_args()
     if (args.model is None) == (args.watch is None):
         p.error("give either a model file or --watch <run directory>")
@@ -263,7 +312,8 @@ def main() -> None:
     pgn = log.with_suffix(".pgn") if args.pgn else None
 
     if args.model:
-        result = run_matches(args.model, openings, elos, args.stockfish, args.movetime, args.workers, pgn)
+        result = run_matches(args.model, openings, elos, args.stockfish, args.movetime, args.workers, pgn,
+                             args.avoid_draws)
         with open(log, "a") as f:
             f.write(json.dumps(result) + "\n")
         print(json.dumps(result, indent=2))
@@ -275,7 +325,8 @@ def main() -> None:
             played = {json.loads(line)["model"] for line in log.read_text().splitlines() if line.strip()}
         todo = [m for m in sorted(args.watch.glob("model-*.pt")) if m.name not in played]
         if todo:
-            result = run_matches(todo[0], openings, elos, args.stockfish, args.movetime, args.workers, pgn)
+            result = run_matches(todo[0], openings, elos, args.stockfish, args.movetime, args.workers, pgn,
+                                 args.avoid_draws)
             with open(log, "a") as f:
                 f.write(json.dumps(result) + "\n")
             print(f"{result['model']}: rating {result['rating']} ± {result['rating_95']}"
