@@ -77,6 +77,8 @@ What a run writes:
   against an engine rating list at a longer time control, so the rating compares
   checkpoints with each other; it isn't a Lichess rating. `--pgn` saves the
   games too, and `--log` writes to another file, for re-scoring a finished run.
+  `--avoid-draws` stops the network, when two pawns or more ahead, from
+  repeating a position or stalemating (see Results).
 
 ## Playing on Lichess
 
@@ -637,3 +639,45 @@ test positions.
   (56.2% agreement against the 10 × 128's 53.2%) and its losses fell further,
   from 30.7% to 25.5%, but it drew 46% of its games from a rook or more ahead
   and fell 162 points to 1579.
+
+### The ladder with `--avoid-draws`
+
+`match.py --avoid-draws` on 2026-12-20, 11:07 to 14:42: the same six networks
+on the same ladder (1,000 games a level, the same openings), but when the
+network is two or more pawns' worth of material ahead it skips any move that
+stalemates, repeats a position from earlier in the game, leaves too little
+material to mate, or reaches the 50-move limit, and plays its best move that
+doesn't. Level or behind, it plays as before. The Lichess bot doesn't use it.
+
+| network | ladder before | with the rule | 1320 / 1500 / 1700 / 1900 | wins | draws | losses |
+|---|---|---|---|---|---|---|
+| 10 × 128 start | 1662 ± 13 | 1675 ± 13 | 88% / 69% / 44% / 30% | 55.0% | 4.8% | 40.2% |
+| 10 × 128, Stockfish 3e-4 | 1512 ± 13 | 1529 ± 13 | 67% / 48% / 32% / 21% | 21.2% | 42.1% | 36.8% |
+| 10 × 128, Stockfish 1e-3 | 1522 ± 13 | 1541 ± 13 | 69% / 49% / 33% / 23% | 23.3% | 40.4% | 36.4% |
+| 20 × 256 start | 1741 ± 13 | 1754 ± 13 | 92% / 78% / 52% / 40% | 62.8% | 5.3% | 32.0% |
+| 20 × 256, Stockfish 1e-3 | 1579 ± 13 | 1605 ± 13 | 72% / 55% / 40% / 33% | 26.5% | 47.3% | 26.3% |
+| 20 × 256, self-play all 8 | 1805 ± 13 | **1829 ± 14** | 94% / 82% / 64% / 49% | 69.7% | 5.4% | 24.9% |
+
+| repetition draws completed by Stockfish's move while the network was a rook or more ahead | games |
+|---|---|
+| 10 × 128 start | about 9 |
+| 10 × 128, Stockfish 3e-4 / 1e-3 | 1,207 / 1,200 |
+| 20 × 256 start | 11 |
+| 20 × 256, Stockfish 1e-3 | 1,423 |
+| 20 × 256, self-play all 8 | 8 |
+
+- **Every network gains, 13 to 26 points** (each difference ± 18, all six the
+  same way). The bot's network, self-play all 8, gains 24: its draws fall from
+  9.8% to 5.4% and every one of them becomes a win (996 losses before, 995
+  after). The 20 × 256 start turns some into losses (1,229 before, 1,280 after).
+- **It doesn't rescue Stockfish as teacher.** The Stockfish-taught networks
+  still draw four games in ten. The rule works: the network no longer repeats a
+  position itself. But it still makes no progress, so Stockfish's move
+  completes the repetition, in 1,200 to 1,400 games each, against about 10 for
+  the human-trained and self-play networks. In one, the 10 × 128 had a queen
+  and three rooks against a king and knight and moved a rook up and down the
+  h-file while the knight went back and forth. What the Stockfish labels took
+  away is the habit of heading for mate, not just of avoiding repetition.
+- **Self-play beats it at its own game.** The Stockfish-taught 20 × 256 loses
+  26.3% of its games, the self-play one 24.9%: the gain in defence that the
+  Stockfish labels bought, self-play bought too, without giving up the wins.
