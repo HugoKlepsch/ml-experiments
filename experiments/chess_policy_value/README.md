@@ -210,8 +210,10 @@ plays 256 games against an opponent drawn from a pool (the starting network,
 recent snapshots of the learner, or the learner itself), then takes PPO steps
 on the learner's positions: moves with a positive advantage become more likely,
 the others less, with the change in each move's probability clipped to ±20%
-per iteration. The value head learns the results. Only the policy alone is
-rated, as on the ladder; search strength isn't the goal here.
+per iteration. The value head learns the results. `--kl-coef` adds a penalty
+on the policy's KL divergence from the starting network's, over the legal
+moves, which keeps it near what it learned from people. Only the policy alone
+is rated, as on the ladder; search strength isn't the goal here.
 
 ```bash
 setsid nohup ./rl_run.sh runs/2026-11-10x128/model-00601.7M.pt runs/rl/2026-11-10x128-ac --games 2000000 \
@@ -223,7 +225,8 @@ so every checkpoint (`model-NNNNNNNg.pt`, by games played, the start first)
 gets the 1,000-games-a-level ladder in the run's `matches.jsonl`. At each
 checkpoint `rl.py` also plays 512 games against the starting network, both
 sides playing their top move, into `duels.jsonl`: a quick check while the
-ladder catches up. `rl.jsonl` logs every iteration: the opponent and score,
+ladder catches up, though at ± 24 too coarse for gains of 20 or 30 points.
+`rl.duel` plays 4,000 games in about 40 seconds, which gives ± 9. `rl.jsonl` logs every iteration: the opponent and score,
 losses, the policy's entropy, its KL divergence from the policy that played
 (`approx_kl`) and from the starting network (`kl_to_start`), and the share of
 moves whose ratio was clipped.
@@ -713,3 +716,62 @@ doesn't. Level or behind, it plays as before. The Lichess bot doesn't use it.
 - **Self-play beats it at its own game.** The Stockfish-taught 20 × 256 loses
   26.3% of its games, the self-play one 24.9%: the gain in defence that the
   Stockfish labels bought, self-play bought too, without giving up the wins.
+
+### Actor-critic self-play, no search: 2M games
+
+`rl_run.sh` from the 10 × 128 final, 2026-12-20 19:30 to 2026-12-21 12:10:
+two runs side by side on fatman's GPU, 2M games each, 15.5 hours of training
+(about 128,000 games an hour each while sharing; about 200,000 alone). A as
+described above, with no anchor; B with `--kl-coef 0.1`. Each checkpoint got
+the ladder, and later a 4,000-game duel against the start with both sides
+playing their top move (2,000 held-out openings, each once with each colour;
+`duels-4000.jsonl` in each run directory).
+
+| games | A: ladder | A: duel vs start | B (`--kl-coef 0.1`): ladder | B: duel vs start |
+|---|---|---|---|---|
+| 0 | 1662 | | 1662 | |
+| 250k | 1679 | +17 | 1678 | +21 |
+| 500k | 1674 | +25 | 1695 | +27 |
+| 750k | 1664 | +28 | 1695 | +40 |
+| 1M | 1666 | +33 | 1702 | +28 |
+| 1.25M | 1695 | +30 | 1682 | +34 |
+| 1.5M | 1697 | +41 | 1679 | +29 |
+| 1.75M | 1692 | +55 | 1687 | +33 |
+| 2M | 1695 | +45 | **1705** | +36 |
+
+Every ladder rating is ± 13 and every duel ± 9. At 2M games A scores
+91% / 70% / 47% / 30% on the four levels and B 88% / 71% / 49% / 34% (the
+start: 87% / 68% / 42% / 27%). A's 2M network against B's: +7 ± 9 (51.1%).
+
+| training games | entropy | KL from start | value loss | draws | score vs start (sampled) |
+|---|---|---|---|---|---|
+| A, first 250k | 0.42 | 0.43 | 0.834 | 23% | 82% |
+| A, last 250k | 0.23 | 0.67 | 0.809 | 24% | 89% |
+| B, first 250k | 1.05 | 0.06 | 0.804 | 16% | 71% |
+| B, last 250k | 1.04 | 0.08 | 0.781 | 16% | 77% |
+
+- **About +30 on the ladder, then a plateau.** Averaged over the last four
+  checkpoints A is at 1695 and B at 1688, against the start's 1662. Single
+  ratings swing by ± 13, and B's lead at 1M (36 points) turned into A's lead
+  at 1.5M (18): neither run is ahead, and their final networks are level
+  head-to-head.
+- **Quick to get there, but short of search self-play.** B reached 1695 after
+  500,000 games, 3.8 hours with the GPU shared (about 2.5 alone). Search
+  self-play's first generation reached 1690 in about the same time, but it
+  went on to about 1711 (generations 4–8). Without search the policy learns
+  only from the moves it happened to play and one result a game; search gives
+  every position a better target.
+- **Without the anchor, the policy narrows and learns its family's habits.**
+  A's entropy fell from 1.27 (the start's) to 0.23, and repetition draws in
+  its training games rose from 17% to 20%. Its duel against the start kept
+  climbing, to +45 and +55, while its ladder stayed near +33: part of what it
+  learned beats the start but not Stockfish. B's duel, about +33, matches its
+  ladder. The sampled score against the start (89% for A) says little about
+  top-move strength: it rises mostly because the start, sampling at
+  temperature 1, blunders.
+- **The anchor cost nothing on the ladder.** B stayed near the start (KL 0.08
+  against A's 0.67) with the same spread of moves, and its value head improved
+  more (loss 0.804 to 0.781). A narrower policy explores less and is a worse
+  prior for search, so B is the better network to build on.
+- The 512-game duels in `duels.jsonl` (± 24) were too coarse to follow this;
+  the 4,000-game duels were played afterwards on the same checkpoints.
