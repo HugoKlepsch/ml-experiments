@@ -196,6 +196,37 @@ which teaches more than the best move alone in DeepMind's paper, but those
 records are shuffled across 2,148 files (about 1.1 TB), so using them means
 downloading all of it and regrouping by position.
 
+## Actor-critic self-play: no search
+
+Self-play with search pays 400 network calls a move. `rl.py` plays with none:
+each move is sampled from the policy, so a game costs one call a move, and the
+policy learns from how the game ended. This is policy-gradient reinforcement
+learning (AlphaGo's RL policy network learned this way), with the value head
+as the critic. A move's credit, its advantage, is how much better the game went
+than the value head expected: the changes in the value head's forecast over the
+following moves, weighted 1, λ, λ², … (GAE), up to the result. Each iteration
+plays 256 games against an opponent drawn from a pool (the starting network,
+recent snapshots of the learner, or the learner itself), then takes PPO steps
+on the learner's positions: moves with a positive advantage become more likely,
+the others less, with the change in each move's probability clipped to ±20%
+per iteration. The value head learns the results. Only the policy alone is
+rated, as on the ladder; search strength isn't the goal here.
+
+```bash
+setsid nohup ./rl_run.sh runs/2026-11-10x128/model-00601.7M.pt runs/rl/2026-11-10x128-ac --games 2000000 \
+    > runs/rl/2026-11-10x128-ac.log 2>&1 < /dev/null &
+```
+
+`rl_run.sh` runs `rl.py` on the GPU and `match.py --watch` on the CPU beside it,
+so every checkpoint (`model-NNNNNNNg.pt`, by games played, the start first)
+gets the 1,000-games-a-level ladder in the run's `matches.jsonl`. At each
+checkpoint `rl.py` also plays 512 games against the starting network, both
+sides playing their top move, into `duels.jsonl`: a quick check while the
+ladder catches up. `rl.jsonl` logs every iteration: the opponent and score,
+losses, the policy's entropy, its KL divergence from the policy that played
+(`approx_kl`) and from the starting network (`kl_to_start`), and the share of
+moves whose ratio was clipped.
+
 ## Speed and size on fatman
 
 Measured on 2026-12-12 (RTX 2080, Ryzen 7 7700X):
