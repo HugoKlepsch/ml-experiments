@@ -204,7 +204,8 @@ policy learns from how the game ended. This is policy-gradient reinforcement
 learning (AlphaGo's RL policy network learned this way), with the value head
 as the critic. A move's credit, its advantage, is how much better the game went
 than the value head expected: the changes in the value head's forecast over the
-following moves, weighted 1, λ, λ², … (GAE), up to the result. Each iteration
+following moves, weighted 1, λ, λ², … (GAE), up to the result, less the
+iteration's mean advantage. Each iteration
 plays 256 games against an opponent drawn from a pool (the starting network,
 recent snapshots of the learner, or the learner itself), then takes PPO steps
 on the learner's positions: moves with a positive advantage become more likely,

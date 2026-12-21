@@ -26,7 +26,11 @@ Each iteration:
    step is the next forecast minus this one (z minus v after the last move).
    The advantage sums the steps from that move on, weighted 1, λ, λ², ... (GAE,
    generalized advantage estimation, with no discount). With --gae-lambda 1 it
-   is z - v; with 0, only the change right after the move.
+   is z - v; with 0, only the change right after the move. The iteration's
+   mean advantage is then subtracted (--no-center-advantages keeps it). A value
+   head that misjudges these games would otherwise raise or lower every sampled
+   move together. Subtracting a constant doesn't change the expected gradient,
+   only its noise.
 
 3. A PPO update: --epochs passes over those positions in minibatches of
    --batch. The policy loss raises the probability of moves with a positive
@@ -328,6 +332,8 @@ def main(argv=None) -> None:
     p.add_argument("--batch", type=int, default=2048)
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--gae-lambda", type=float, default=0.95)
+    p.add_argument("--center-advantages", action=argparse.BooleanOptionalAction, default=True,
+                   help="subtract each iteration's mean advantage")
     p.add_argument("--value-weight", type=float, default=1.0)
     p.add_argument("--kl-coef", type=float, default=0.0, help="penalty on KL(learner || starting network)")
     p.add_argument("--pool-size", type=int, default=20, help="snapshots kept as opponents, besides the start")
@@ -416,6 +422,9 @@ def main(argv=None) -> None:
         played = play_games(learner, opp, starts, device, args.max_plies, generator)
         t1 = time.monotonic()
         arrays = collect(played, args.gae_lambda)
+        raw_mean, raw_std = float(arrays["advantage"].mean()), float(arrays["advantage"].std())
+        if args.center_advantages:
+            arrays["advantage"] -= raw_mean
         stats = update(learner, start_model, optimizer, scaler, arrays, settings, device, rng)
         t2 = time.monotonic()
 
@@ -432,8 +441,8 @@ def main(argv=None) -> None:
             "draws": round(sum(g.winner is None for g in played) / len(played), 4),
             "mean_plies": round(float(np.mean([g.plies for g in played])), 1), "endings": endings,
             "kept": len(arrays["action"]),
-            "advantage_mean": round(float(arrays["advantage"].mean()), 4),
-            "advantage_std": round(float(arrays["advantage"].std()), 4),
+            "advantage_mean": round(raw_mean, 4),  # before centering
+            "advantage_std": round(raw_std, 4),
             **stats, "seconds_play": round(t1 - t0, 2), "seconds_train": round(t2 - t1, 2),
         }
         append_jsonl(args.run / "rl.jsonl", record)
