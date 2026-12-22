@@ -88,6 +88,7 @@ class FakeLichess:
         self.created: list[tuple[str, dict]] = []  # (username, form) for each challenge we sent
         self.cancelled: list[str] = []
         self.limit_challenges: str | None = None  # a body to answer every challenge with, as HTTP 429
+        self.opponent_moves = True  # False: the opponent never moves, like a bot that hung after accepting
 
     @staticmethod
     def online_bot(name: str, **ratings: int) -> dict:
@@ -148,7 +149,7 @@ class FakeLichess:
         return True
 
     def _opponent_move(self, game: FakeGame) -> None:
-        if game.status != "started":
+        if game.status != "started" or not self.opponent_moves:
             return
         their = "black" if game.bot_color == "white" else "white"
         if self.resign_after is not None and len(game.board.move_stack) >= self.resign_after:

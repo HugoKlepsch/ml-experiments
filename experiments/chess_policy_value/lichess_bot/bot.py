@@ -49,6 +49,9 @@ SPEEDS = ["ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondenc
 ONGOING = ("created", "started")
 RATED_SPEEDS = ["bullet", "blitz", "rapid", "classical", "correspondence"]  # the ratings a bot can have
 DEFAULT_RATING = 1500
+# A real-time game whose opponent hasn't made its first move by then is aborted. Lichess normally aborts these
+# itself, but once kept one open for 30 hours, and the bot sat busy the whole time.
+NO_START_AFTER = 120  # seconds
 
 
 @dataclass
@@ -269,6 +272,8 @@ class LiveGame:
     devices: dict = field(default_factory=dict)  # moves thought on each device
     chat: list = field(default_factory=list)
     moved_at_ply: int = -1
+    ply_since: float = 0.0  # when the board last gained a move (or the game began)
+    abort_tried: float = float("-inf")  # when we last asked Lichess to abort a game that never started
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     rng: np.random.Generator = field(default_factory=np.random.default_rng)
     task: asyncio.Task | None = None
@@ -341,6 +346,7 @@ class Bot:
         self._sent_at: dict[str, float] = {}  # challenge id -> when we sent it
         self._withdraw_when_full: set[str] = set()  # withdrawn once max_games games are under way
         self.challenge_lifetime = CHALLENGE_LIFETIME + 5  # after this, an unanswered one is gone from Lichess
+        self.no_start_after = NO_START_AFTER
         self.answers: dict[str, dict] = {}  # user id -> how they last answered us: declined, or no answer
         self._bots: list[dict] = []
         self._bots_at = float("-inf")
@@ -643,11 +649,12 @@ class Bot:
                 "bots": [{**b, "vs": vs.get(b["id"])} for b in self._bots]}
 
     async def _chores(self) -> None:
-        """Every couple of seconds: let unanswered challenges lapse, and matchmake."""
+        """Every couple of seconds: let unanswered challenges lapse, abort games that never start, and matchmake."""
         while True:
             await asyncio.sleep(self.chore_every)
             try:
                 await self._expire_outgoing()
+                await self._abort_unstarted()
                 await self._matchmake()
             except asyncio.CancelledError:
                 raise
@@ -672,6 +679,22 @@ class Bot:
                 await self.li.cancel_challenge(cid)
             except (aiohttp.ClientError, asyncio.TimeoutError, LichessError):
                 pass
+
+    async def _abort_unstarted(self) -> None:
+        """Abort a real-time game whose opponent hasn't made its first move after no_start_after seconds.
+
+        Lichess allows an abort until both sides have moved. Correspondence games are left alone."""
+        now = time.time()
+        for game in list(self.games.values()):
+            board = game.board
+            if (game.clock is None or board is None or game.status not in ONGOING or len(board.move_stack) >= 2
+                    or board.turn == game.color or now - game.ply_since < self.no_start_after
+                    or now - game.abort_tried < self.no_start_after):
+                continue
+            game.abort_tried = now
+            log.info("game %s: %s hasn't made a first move in %s; aborting", game.id,
+                     game.opponent.get("name") or "the opponent", _duration(now - game.ply_since))
+            await self._quietly(self.li.abort(game.id))
 
     async def _matchmake(self) -> None:
         s, now = self.settings, time.time()
@@ -804,6 +827,7 @@ class Bot:
         fen = full.get("initialFen", "startpos")
         game.initial_fen = chess.STARTING_FEN if fen in ("startpos", "", None) else fen
         game.board = chess.Board(game.initial_fen)
+        game.ply_since = time.time()
         game.settings = copy.deepcopy(self.settings)
         game.model = self.resolve_model(game.settings.model) or ""
         loop = asyncio.get_running_loop()
@@ -829,6 +853,8 @@ class Bot:
         board = chess.Board(game.initial_fen)
         for uci in state.get("moves", "").split():
             board.push_uci(uci)
+        if game.board is None or len(board.move_stack) != len(game.board.move_stack):
+            game.ply_since = time.time()  # a reconnect resends the same moves, which doesn't count
         game.board = board
         game.times = {k: state.get(k) for k in ("wtime", "btime", "winc", "binc")}
         game.times_at = time.time()

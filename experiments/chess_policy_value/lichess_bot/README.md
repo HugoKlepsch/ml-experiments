@@ -114,6 +114,12 @@ Other settings:
   matching Lichess reason. Variants other than standard (and standard from a set
   position) are always declined: the network only knows standard chess.
 
+Games that never start are aborted, not a setting: if the opponent in a real-time
+game hasn't made its first move after 2 minutes, the bot aborts the game, which
+Lichess allows until both sides have moved. Lichess usually aborts these itself,
+but in December 2026 it kept one open for 30 hours: an opponent accepted, never
+moved as white, and the bot sat busy, so matchmaking stopped.
+
 ## Finding opponents
 
 Lichess has no matchmaking for bots: they can't use the lobby, so a bot plays

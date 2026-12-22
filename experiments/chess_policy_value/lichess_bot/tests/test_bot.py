@@ -203,6 +203,19 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((record["color"], record["score"], record["plies"]), ("black", 1.0, 6))
         self.assertGreater(record["mean_nodes"], 1)
 
+    async def test_aborts_a_game_the_opponent_never_starts(self):
+        fake = FakeLichess()
+        fake.opponent_moves = False
+        await self.start(fake)
+        self.bot.no_start_after, self.bot.chore_every = 0.5, 0.05
+        for n, their_color in enumerate(["white", "black"], 1):  # they never move first, or never answer ours
+            started = time.monotonic()
+            fake.challenge("Friend", color=their_color)
+            await until(lambda: len(self.bot.records) == n, what="the abort")
+            self.assertGreaterEqual(time.monotonic() - started, 0.5)
+        self.assertEqual([(r["color"], r["status"], r["plies"], r["score"]) for r in self.bot.records],
+                         [("black", "aborted", 0, None), ("white", "aborted", 1, None)])
+
     async def test_declines_what_the_settings_rule_out(self):
         fake = FakeLichess()
         await self.start(fake)
